@@ -1,0 +1,92 @@
+using Test
+using HDF5
+using HGCM
+
+@testset "Centroid coordinates and connected pixels" begin
+    ws, hits = Workspace(), Detection[]
+    settings = Settings(threshold=5, min_area=2, overlap_area=20)
+    image = fill(UInt16(100), 12, 8)
+    image[4, 3] = 120
+    image[5, 4] = 110
+    image[9, 3] = 180
+    centroid!(hits, ws, image, settings; background=100)
+    @test length(hits) == 1
+    @test hits[1].method == :moment
+    @test hits[1].x ≈ 3 + 1/3
+    @test hits[1].y ≈ 2 + 1/3
+    fill!(image, 100)
+    @test isempty(centroid!(hits, ws, image, settings; background=100))
+    image[1:2, 1] .= [120, 110]
+    @test only(centroid!(hits, ws, image, settings; background=100)).x ≈ 1/3
+    @test_throws ArgumentError Settings(threshold=NaN, overlap_area=20)
+end
+
+@testset "Gradient resolution of overlapping flashes" begin
+    ws, hits = Workspace(), Detection[]
+    centers = ((9.25, 11.2, 140.0), (16.1, 11.35, 108.0))
+    image = [sum(amplitude * exp(-((x - 1 - cx)^2 + (y - 1 - cy)^2) / (2 * 1.6^2))
+                 for (cx, cy, amplitude) in centers) for x in 1:30, y in 1:24]
+    moment = Settings(threshold=6, overlap_area=1000)
+    @test length(centroid!(hits, ws, image, moment)) == 1
+    gradient = Settings(threshold=6, overlap_area=20)
+    @test length(centroid!(hits, ws, image, gradient)) == 2
+    sort!(hits; by=hit->hit.x)
+    for (hit, (x, y, _)) in zip(hits, centers)
+        @test hit.method == :gradient
+        @test isapprox(hit.x, x; atol=0.15)
+        @test isapprox(hit.y, y; atol=0.15)
+    end
+    image = zeros(15, 12)
+    image[6:7, 7] .= 10
+    plateau = Settings(threshold=1, min_area=1, overlap_area=1)
+    @test only(centroid!(hits, ws, image, plateau)).x ≈ 5.5
+end
+
+@testset "UInt16 background" begin
+    ws = Workspace()
+    @test clipped_background!(ws, fill(UInt16(110), 2, 4)) == 110
+    @test clipped_background!(ws, reshape(UInt16[100, 101, 101, 102], 2, 2)) == 101
+    @test clipped_background!(ws, reshape(UInt16[100, 101, 102, 103], 2, 2)) == 101.5
+    image = fill(UInt16(109), 10, 10)
+    image[3, 4] = 65535
+    @test clipped_background!(ws, image) == 109
+end
+
+@testset "Andor files, ordering and empty frames" begin
+    mktempdir() do dir
+        inputs = mkdir(joinpath(dir, "inputs"))
+        image = fill(UInt16(100), 12, 8, 2)
+        image[4:5, 3, 2] .= 125
+        meta = zeros(Int64, 5, 2)
+        meta[4, :] .= 1_700_000_000
+        meta[5, :] .= [0, 100]
+        for name in ("b.h5", "a.h5")
+            h5open(joinpath(inputs, name), "w") do file
+                group = create_group(file, "raw")
+                group["data"] = image
+                group["meta"] = meta
+            end
+        end
+        output = joinpath(dir, "results.h5")
+        settings = Settings(threshold=5, min_area=2, overlap_area=20)
+        summary = run_andor(inputs, output, settings; batch_size=1, warmup=true)
+        @test summary.frames == 4
+        @test summary.events == 2
+        h5open(output, "r") do file
+            @test read(file, "files") == ["a.h5", "b.h5"]
+            @test read(file, "frames/count") == [0, 1, 0, 1]
+            @test read(file, "frames/file_index") == [0, 0, 1, 1]
+            @test read(file, "frames/source_row") == [0, 1, 0, 1]
+            @test read(file, "frames/timestamp_ns")[2] == 1_700_000_000_000_000_100
+            @test read(file, "events/frame") == [1, 3]
+            @test read(file, "events/x") ≈ [3.5, 3.5]
+            @test read(file, "events/y") ≈ [2.0, 2.0]
+            @test read(file, "batches/first_frame") == collect(0:3)
+        end
+        empty_output = joinpath(dir, "empty.h5")
+        high_threshold = Settings(threshold=100, min_area=2, overlap_area=20)
+        run_andor(joinpath(inputs, "a.h5"), empty_output, high_threshold)
+        @test isempty(h5read(empty_output, "events/x"))
+        @test_throws ArgumentError run_andor(inputs, output, settings)
+    end
+end

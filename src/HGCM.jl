@@ -1,0 +1,209 @@
+module HGCM
+
+using HDF5
+
+export Settings, Workspace, Detection, centroid!, clipped_background!, run_andor
+
+"""Spot selection and overlap settings. Threshold is in background-subtracted ADU."""
+struct Settings
+    threshold::Float64
+    min_area::Int
+    overlap_area::Int
+    merge_radius::Float64
+
+    function Settings(; threshold, min_area=3, overlap_area, merge_radius=1.5)
+        isfinite(threshold) && threshold > 0 || throw(ArgumentError("threshold must be finite and positive"))
+        min_area >= 1 || throw(ArgumentError("min_area must be positive"))
+        overlap_area >= min_area || throw(ArgumentError("overlap_area must be at least min_area"))
+        isfinite(merge_radius) && merge_radius >= 0 || throw(ArgumentError("merge_radius must be finite and nonnegative"))
+        new(threshold, min_area, overlap_area, merge_radius)
+    end
+end
+
+"""Zero-based x/y. Weight is the peak signal or the sum of merged peak signals."""
+struct Detection
+    x::Float64
+    y::Float64
+    weight::Float64
+    method::Symbol
+end
+
+mutable struct Workspace
+    visited::BitMatrix
+    queue::Vector{Int}
+    candidates::Vector{Detection}
+    histogram::Vector{Int}
+end
+
+Workspace() = Workspace(falses(0, 0), Int[], Detection[], zeros(Int, 65536))
+
+"""
+    clipped_background!(workspace, image::AbstractMatrix{UInt16})
+
+Median after at most five passes of clipping at three population standard
+deviations around the current median. The histogram avoids sorting a full frame.
+"""
+function clipped_background!(workspace::Workspace, image::AbstractMatrix{UInt16})
+    isempty(image) && throw(ArgumentError("image is empty"))
+    hist = fill!(workspace.histogram, 0)
+    @inbounds for value in image
+        hist[Int(value) + 1] += 1
+    end
+    lo = findfirst(>(0), hist)::Int
+    hi = findlast(>(0), hist)::Int
+    for _ in 1:5
+        center, spread = histogram_stats(hist, lo, hi)
+        new_lo = max(lo, ceil(Int, center - 3spread))
+        new_hi = min(hi, floor(Int, center + 3spread))
+        new_lo == lo && new_hi == hi && return center - 1
+        # If the included pixels stayed the same, another pass gives the same bounds.
+        lo, hi = new_lo, new_hi
+    end
+    center, _ = histogram_stats(hist, lo, hi)
+    return center - 1
+end
+
+function histogram_stats(hist, lo, hi)
+    n = 0
+    first_moment = 0.0
+    second_moment = 0.0
+    # Use coordinates relative to the lowest bin to reduce cancellation.
+    @inbounds for i in lo:hi
+        count = hist[i]
+        position = Float64(i - lo)
+        n += count
+        first_moment += count * position
+        second_moment += count * position^2
+    end
+    lower_rank = (n + 1) ÷ 2
+    upper_rank = n ÷ 2 + 1
+    cumulative = 0
+    first_bin = 0
+    @inbounds for i in lo:hi
+        cumulative += hist[i]
+        if cumulative >= lower_rank && first_bin == 0
+            first_bin = i
+        end
+        if cumulative >= upper_rank
+            mean = first_moment / n
+            deviation = sqrt(max(0.0, second_moment / n - mean^2))
+            return (first_bin + i) / 2, deviation
+        end
+    end
+    error("sigma clipping removed every pixel")
+end
+
+@inline axis_peak(a, b, c) = b >= a && b >= c && (b > a || b > c)
+
+@inline function gradient_offset(image, x, y, dx, dy, width, height)
+    @inbounds center = Float64(image[x + dx, y + dy]) - image[x - dx, y - dy]
+    iszero(center) && return 0.0
+    side = center > 0 ? 1 : -1
+    far_x, far_y = x + 2side * dx, y + 2side * dy
+    1 <= far_x <= width && 1 <= far_y <= height || return 0.0
+    @inbounds other = side * (Float64(image[far_x, far_y]) - image[x, y])
+    signbit(center) == signbit(other) && !iszero(other) && return 0.0
+    return side * center / (center - other)
+end
+
+function merge_candidate!(candidates, candidate, radius)
+    closest = 0
+    min_distance = radius^2
+    for (i, first) in enumerate(candidates)
+        distance = (candidate.x - first.x)^2 + (candidate.y - first.y)^2
+        if distance < min_distance
+            min_distance = distance
+            closest = i
+        end
+    end
+    if closest == 0
+        push!(candidates, candidate)
+    else
+        first = candidates[closest]
+        weight = candidate.weight / (first.weight + candidate.weight)
+        candidates[closest] = Detection(
+            first.x + weight * (candidate.x - first.x),
+            first.y + weight * (candidate.y - first.y),
+            first.weight + candidate.weight, :gradient,
+        )
+    end
+    return nothing
+end
+
+"""
+    centroid!(detections, workspace, image, settings; background=0)
+
+Replace the output vector with detected positions in a one-based Julia matrix
+indexed as image[x, y]. Report zero-based x and y. A workspace can be reused for
+many frames and should belong to a single worker.
+"""
+function centroid!(detections::Vector{Detection}, workspace::Workspace,
+                   image::AbstractMatrix{<:Real}, settings::Settings; background::Real=0)
+    Base.require_one_based_indexing(image)
+    isfinite(background) || throw(ArgumentError("background must be finite"))
+    empty!(detections)
+    width, height = size(image)
+    if size(workspace.visited) != size(image)
+        workspace.visited = falses(width, height)
+    else
+        fill!(workspace.visited, false)
+    end
+    visited, queue, candidates = workspace.visited, workspace.queue, workspace.candidates
+    cut = settings.threshold + background
+    @inbounds for index in 1:length(image)
+        image[index] > cut && !visited[index] || continue
+        empty!(queue)
+        push!(queue, index)
+        visited[index] = true
+        head = 1
+        weight = mx = my = peak = 0.0
+        while head <= length(queue)
+            current = queue[head]
+            head += 1
+            y, x = divrem(current - 1, width)
+            y += 1
+            x += 1
+            value = Float64(image[current]) - background
+            weight += value
+            mx += value * (x - 1)
+            my += value * (y - 1)
+            peak = max(peak, value)
+            for ny in max(y - 1, 1):min(y + 1, height), nx in max(x - 1, 1):min(x + 1, width)
+                neighbor = nx + (ny - 1) * width
+                if !visited[neighbor] && image[neighbor] > cut
+                    visited[neighbor] = true
+                    push!(queue, neighbor)
+                end
+            end
+        end
+
+        length(queue) >= settings.min_area || continue
+        if length(queue) >= settings.overlap_area
+            empty!(candidates)
+            for current in queue
+                y, x = divrem(current - 1, width)
+                y += 1
+                x += 1
+                1 < x < width && 1 < y < height || continue
+                value = image[x, y]
+                axis_peak(image[x - 1, y], value, image[x + 1, y]) || continue
+                axis_peak(image[x, y - 1], value, image[x, y + 1]) || continue
+                sx = gradient_offset(image, x, y, 1, 0, width, height)
+                sy = gradient_offset(image, x, y, 0, 1, width, height)
+                peak_value = Float64(value) - background
+                merge_candidate!(candidates, Detection(x - 1 + sx, y - 1 + sy, peak_value, :gradient),
+                                 settings.merge_radius)
+            end
+            if !isempty(candidates)
+                append!(detections, candidates)
+                continue
+            end
+        end
+        push!(detections, Detection(mx / weight, my / weight, peak, :moment))
+    end
+    return detections
+end
+
+include("andor.jl")
+
+end
