@@ -6,12 +6,12 @@ implements the hybrid gradient–center-of-mass method described by DeWitt et al
 
 ## Run on Andor HDF5
 
-Install Julia 1.10 or newer. From this repository, install the dependencies and
-run the command with the spot settings for your detector.
+Install Julia 1.10 or newer. Run these commands from this repository.
+This example uses the tuned configuration for the tested 1024 × 1024 Andor frames.
 
 ```shell
 julia --project=. -e "using Pkg; Pkg.instantiate()"
-julia --project=. bin/hgcm.jl INPUT OUTPUT.h5 --threshold 30 --overlap-area 41 --min-area 3
+julia --project=. bin/hgcm.jl INPUT OUTPUT.h5 --threshold 28 --min-area 2 --overlap-area 1048577
 ```
 
 The command accepts one HDF5 file or a folder of `.h5` files. It reads
@@ -38,16 +38,17 @@ have zero background.
 - `--merge-radius` combines nearby gradient candidates **within the same
   group** using their peak intensities. The default is 1.5 pixels.
 
-The values in the example came from one Andor dataset. For a different detector
-or gain, estimate the background noise and measure the areas of isolated
-flashes before choosing the settings.
+The example turns off gradient splitting. Its overlap area exceeds the total
+number of pixels in a 1024 × 1024 frame, so each retained group gets one center.
+For a different detector or gain, estimate the background noise and measure
+the areas of isolated flashes before choosing a configuration.
 
 ## Use from Julia
 
 ```julia
 using HGCM
 
-settings = Settings(threshold=30, overlap_area=41)
+settings = Settings(threshold=28, min_area=2, overlap_area=length(frame) + 1)
 workspace = Workspace()
 hits = Detection[]
 background = clipped_background!(workspace, frame)
@@ -73,6 +74,13 @@ replaces `hits` with the detections in that frame.
 | `batches/first_frame`, `batches/count`, `batches/read_s` | HDF5 read start, number of frames, and time in seconds |
 
 Run the Julia tests with `julia --project=. -e "using Pkg; Pkg.test()"`.
-See [the Andor comparison](benchmark/ANDOR.md) for calibration, timing
-conditions, and results. Julia and HDF5.jl are sufficient to run HGCM. The
-comparison scripts also use the VMI Analysis Python environment for PicassoSR.
+Julia and HDF5.jl are sufficient to run HGCM. The comparison scripts use the
+VMI Analysis Python environment for PicassoSR and PyAbel.
+See the original speed and count tests. [Andor benchmark](benchmark/ANDOR.md)
+See how the photoelectron spectra changed across 17 configurations.
+[Andor spectrum and tuning tests](benchmark/ANDOR_PES.md)
+
+## Develop in this repository
+
+Read the project instructions and context before starting a change.
+[Agent instructions](AGENTS.md) · [Project context](docs/PROJECT_CONTEXT.md)

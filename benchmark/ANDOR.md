@@ -4,8 +4,11 @@ The input was the 1 ms Andor acquisition `1705_1ms_ele`, with 2,763 UInt16
 frames of 1024 × 1024 pixels across 22 files. Both runs processed all frames,
 in filename and source-row order, including frames with no detections.
 
+The results below use the original HGCM configuration with gradient splitting.
+The follow-up tests cover peak widths, background, and a 17-configuration sweep.
+[Andor spectrum and tuning tests](ANDOR_PES.md)
 
-## Results
+## Original speed and count results
 
 | Measurement | HGCM | PicassoSR |
 | --- | ---: | ---: |
@@ -51,7 +54,7 @@ Julia 1.11.3 and HDF5.jl 0.17.4 ran HGCM. PicassoSR 0.11.3 used Python
 3.13.2 and Astropy 8.0.2. Outputs from the local benchmark are in
 `results/`, including the matched per-frame counts and the count plot.
 
-## How the settings were chosen
+## Original threshold and overlap area
 
 Two frames from each file gave 44 calibration frames. The median estimate of
 the background noise was 5.93 ADU, where ADU means camera intensity units. A
@@ -92,13 +95,12 @@ exercise a live camera feed. Package verification and the split-off diagnostic
 ran during parts of the PicassoSR pass. Disk cache and system load can affect
 these wall-clock rates.
 
-## Reproduce
+## Reproduce the original benchmark
 
-The Julia command works independently of VMI Analysis. For the benchmark only,
-run the Python scripts with the VMI Analysis environment at commit
-`2c349fb` or an environment with the same PicassoSR pipeline. Run the first
-command from this repository. Use a new output folder outside the input
-folder and set `INPUT` to the Andor directory.
+Run the commands below from the HGCM.jl repository. Use the VMI Analysis
+Python environment at commit `2c349fb` for the Python commands. An environment
+with the same PicassoSR pipeline also works. Set `INPUT` to the Andor directory.
+Set `RESULTS` to a new output directory outside `INPUT`.
 
 ```shell
 python benchmark/measure_picassosr.py INPUT RESULTS
