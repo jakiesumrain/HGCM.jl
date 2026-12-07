@@ -46,6 +46,9 @@ map, subtract it in floating point before centroiding with `background=0`.
 Set the overlap area above the number of pixels in a frame to disable gradient
 splitting. With `centroid!`, this can be `length(frame) + 1`.
 
+See the [parameter selection guide](docs/parameter-selection.md) for a worked
+example with experimental spectra.
+
 Choose the labeling backend with `Workspace(labeling=...)`.
 
 | Backend | How it finds connected groups |

@@ -1,0 +1,89 @@
+# Choose HGCM parameters for an experiment
+
+Use representative frames to choose the background correction, threshold, and
+spot sizes. Keep the same frames and preprocessing when comparing settings.
+
+## Establish a baseline
+
+1. **Correct the background.** Subtract a per-pixel dark map in floating point
+   and pass `background=0.0` to `centroid!`. For a `UInt16` frame with a uniform
+   background, use `clipped_background!` to estimate a scalar offset.
+2. **Choose `threshold` and `min_area`.** Inspect dark frames and isolated
+   flashes. Set `threshold` in camera intensity units (ADU) above the background.
+   Use `min_area` to reject small connected groups. Changing `threshold` can
+   change both the size and connectivity of a group, so recheck `min_area`
+   after changing it.
+3. **Disable splitting for the first pass.** Set `overlap_area=length(frame) + 1`
+   to get one detection per retained group. Plot the distribution of
+   `Detection.area` and inspect unusually large groups on the corrected frame.
+   To compare area with integrated intensity, sum the corrected pixel values
+   over each group in your analysis. `Detection.weight` records the peak signal
+   or the sum of merged peak signals.
+
+## Tune gradient splitting
+
+`overlap_area` is the minimum number of connected, above-threshold pixels
+that triggers a gradient peak search. Lowering it makes more groups eligible
+for splitting. Each resulting center carries the original group's `area`.
+`merge_radius` controls how close gradient candidates within a group must be
+to merge. Start with the default of 1.5 pixels and hold it fixed when sweeping
+the overlap area. Use `merge_radius=0` to disable merging.
+
+Compare the number of detections and inspect where added detections appear.
+For a photoelectron spectrum (PES), compare peak widths, the dip between peaks,
+and low-energy signal using the same reconstruction and normalization.
+
+## Worked example on `1105_1_ele`
+
+The acquisition used 1024 × 1024 frames. The tuning sweep held the per-pixel
+dark correction, `threshold=28` ADU, `min_area=2`, and `merge_radius=1.5` fixed.
+The split-off baseline used `overlap_area=1_048_577`.
+
+To apply the full-run configuration to a single frame already loaded as a
+Julia matrix, use the same dark-map orientation as the frame.
+
+```julia
+using HGCM
+
+corrected = Float64.(raw_frame) .- dark_map
+settings = Settings(threshold=28, min_area=2, overlap_area=200, merge_radius=1.5)
+workspace = Workspace(labeling=:tiled, tiles=8)
+hits = centroid!(Detection[], workspace, corrected, settings; background=0.0)
+```
+
+The full run used eight strips on four Julia compute threads.
+
+### Overlap sweep on 1,200 frames
+
+| Global splitting cutoff (pixels) | Xe 4d FWHM lower / upper (eV) | Dip (% of peak) | Median low-energy signal (% of peak) |
+| --- | ---: | ---: | ---: |
+| Off | 0.90 / 0.98 | 6.1 | 6.9 |
+| 41 | 1.19 / 1.17 | 21.6 | 81.6 |
+| 100 | 0.97 / 1.00 | 10.4 | 111.3 |
+| 200 | 0.94 / 0.99 | 6.7 | 111.3 |
+| 500 | 0.90 / 0.98 | 6.1 | 88.4 |
+| 1,600 | 0.90 / 0.98 | 6.1 | 66.4 |
+| 6,400 | 0.90 / 0.98 | 6.1 | 14.9 |
+| Saved PicassoSR | 0.94 / 0.89 | 13.0 | 19.1 |
+
+FWHM means full width at half maximum above a local baseline. Each spectrum
+uses its own taller Xe 4d peak as 100%. The dip is the minimum from 24.0 to
+24.7 eV. The low-energy value is the median from 0.5 to 3.0 eV.
+
+On this sample, 500 pixels and higher preserved the split-off doublet widths
+and dip. The 6,400-pixel cutoff brought the low-energy signal closest to the
+saved PicassoSR value among the tested global cutoffs. The split-off setting
+provides a baseline for comparing those changes.
+
+### Full acquisition at 200 pixels
+
+![Full-run PES comparison between HGCM and saved PicassoSR, with low-energy and Xe 4d zooms](images/1105-1-ele-pes-comparison.png)
+
+On all 120,000 frames, HGCM produced 76,358,734 detections and PicassoSR
+produced 52,623,001. The Xe 4d widths were similar at 0.927 / 0.915 eV for
+HGCM and 0.914 / 0.900 eV for PicassoSR. The dip was 9.7% versus 5.9%, and
+the median low-energy signal was 104.3% versus 19.9%.
+
+Both spectra used one-pixel histogram bins, the same detector center, a 90°
+counterclockwise rotation, and Hansen–Law inversion with all four quadrants
+and no symmetry axis. The energy scale was 0.00071650804 eV per pixel squared.
