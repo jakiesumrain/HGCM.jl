@@ -10,6 +10,14 @@ Keep experiment inputs read-only. Store local datasets, analysis scripts,
 and generated outputs under the ignored `results/` directory or outside this
 checkout. Use a new output path for each run.
 
+## Git workflow
+
+Branch from `main` using `feature/<name>` or `fix/<name>`. The owner has
+authorized agents to commit, push the branch, and open a PR. Do not merge the
+PR or fast-forward local `main`; after opening a PR, wait for the owner to
+review and merge. All changes reach `main` through PRs. Run CI only when
+requested. Preserve unrelated edits and dataset settings.
+
 ## Development
 
 Read the [README](README.md) for the Julia API. The centroiding code is in
