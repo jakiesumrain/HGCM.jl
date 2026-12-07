@@ -104,7 +104,7 @@ Set `RESULTS` to a new output directory outside `INPUT`.
 
 ```shell
 python benchmark/measure_picassosr.py INPUT RESULTS
-julia --threads=1 --project=. bin/hgcm.jl INPUT RESULTS/hgcm.h5 --threshold 30 --min-area 3 --overlap-area 41 --warmup
+julia --threads=1 --project=. bin/hgcm.jl INPUT RESULTS/hgcm.h5 --threshold 30 --min-area 3 --overlap-area 41 --labeling stock --warmup
 python benchmark/compare.py RESULTS
 ```
 

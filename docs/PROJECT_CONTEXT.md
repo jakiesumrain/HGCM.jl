@@ -11,7 +11,8 @@ and preserve the resolution of the photoelectron spectrum.
 | Path | Role |
 | --- | --- |
 | `Project.toml` | Julia dependencies and test setup |
-| `src/HGCM.jl` | Background estimate, connected pixel groups, and flash centers |
+| `src/HGCM.jl` | Background estimate, stock flood fill, and flash centers |
+| `src/labeling.jl` | Serial run-length labeling and threaded strip labeling |
 | `src/andor.jl` | Andor input, frame order, timings, and result files |
 | `bin/hgcm.jl` | Command-line interface for the Julia package |
 | `test/runtests.jl` | Tests for coordinates, overlap, background, and HDF5 input and output |
@@ -24,13 +25,18 @@ deviations. It then groups pixels above a threshold. Pixels can connect
 through an edge or a corner. Small groups get an intensity-weighted center.
 Larger groups can use gradients to find more than one peak.
 
+Run-length labeling is the default. Tiled labeling runs the same scan in
+horizontal strips and joins groups across the seams before applying area
+rules. The stock flood fill remains available for comparisons.
+[Labeling options](../README.md#choose-a-labeling-backend)
+
 Python sees the input `raw/data` shape as `(frames, y, x)`. HDF5.jl reads
 it as `(x, y, frames)`. A call to `centroid!` takes one `image[x, y]` matrix.
 The output positions use zero-based detector coordinates. The output also
 records every frame's source file, source row, timestamp, and count.
 See the [README](../README.md) for the result fields.
 
-## Current Andor baseline
+## Andor baseline on 1705_1ms_ele
 
 The local input folder is `D:/work/data/20261113/1705_1ms_ele`. It has 2,763
 frames of 1024 × 1024 pixels in 22 files. Read the inputs in filename order.
@@ -47,7 +53,7 @@ Create `results/` first if the directory is absent. Replace `INPUT` with the
 Andor directory. Use a new output filename.
 
 ```shell
-julia --threads=1 --project=. bin/hgcm.jl INPUT results/tuned_replay.h5 --threshold 28 --min-area 2 --overlap-area 1048577 --warmup
+julia --threads=1 --project=. bin/hgcm.jl INPUT results/tuned_replay.h5 --threshold 28 --min-area 2 --overlap-area 1048577 --labeling stock --warmup
 ```
 
 The overlap area in
@@ -66,6 +72,21 @@ The tuned run took about 4.4 ms or less for background correction and
 centroiding on 95% of frames. The median capture interval was 100.05 ms.
 The speed measurements came from saved frames on one worker.
 
+## Option tests on 1105_1_ele
+
+These tests use 1,200 sampled frames from a 120,000-frame acquisition, with
+the same per-pixel dark correction and frame selection for the HGCM and
+saved PicassoSR comparison. The HGCM baseline keeps the 28 ADU threshold,
+two-pixel minimum, and splitting off. The sweep varies the overlap area with
+the merge radius fixed at 1.5 pixels.
+
+Every tested global overlap area of 500 pixels or higher preserved the Xe 4d
+doublet on the sample. At 6,400 pixels, the low-energy signal was 14.9% of
+the taller 4d peak, compared with 19.1% for PicassoSR and 6.9% with splitting
+off. All 20 groups that reached 6,400 pixels included the spectrum center.
+A separate prototype tested splitting only small groups inside a central region.
+[Sample, settings, and measurements](../benchmark/ANDOR_1105_1_ELE.md)
+
 ## Start on the Windows workstation
 
 If `julia` is absent from PATH, use
@@ -83,19 +104,20 @@ git -c safe.directory=D:/work/HGCM.jl status --short --branch
 
 ## Compare later changes
 
-The photoelectron spectrum (PES) tests use the same frames for both
-methods. They bin the positions with one-pixel bins and use center
-X = 476, Y = 473. The reconstruction rotates the histogram 90°
-counterclockwise before PyAbel applies Hansen–Law inversion to all four
-quadrants. The comparison
-uses the squared radius axis in pixel² and scales the taller peak to 100%.
-[The Andor spectrum tests](../benchmark/ANDOR_PES.md)
+Use the same frames, preprocessing, histogram bins, detector center, rotation,
+energy axis, and peak-width measurement for both methods. The `1705_1ms_ele`
+tests use detector center X = 476, Y = 473 and an uncalibrated squared-radius
+axis in pixel². The `1105_1_ele` tests use X = 475, Y = 473 and the saved
+PicassoSR energy calibration. Both use one-pixel bins and Hansen–Law
+inversion on all four quadrants after a 90° counterclockwise rotation.
+[1705_1ms_ele spectra](../benchmark/ANDOR_PES.md) ·
+[1105_1_ele spectra](../benchmark/ANDOR_1105_1_ELE.md)
 
-Start by running the Julia tests. If you need a reference plot, use the
-saved spectra. `results/tuning/selected_preset.json` records the
-measured preset. `results/tuning/sweep_results.csv` records the 17 cases.
-These files and the raw data are local to the lab machine. Use the
-tracked guides for settings and summary values on another checkout.
+Start by running the Julia tests. For `1705_1ms_ele`, use the saved spectra
+as the reference plots. `results/tuning/selected_preset.json` records the
+measured preset, and `results/tuning/sweep_results.csv` records the 17 cases.
+These files and the raw data are local to the lab machine. Use the tracked
+guides for settings and summary values on another checkout.
 
 PicassoSR and PyAbel ran in a separate VMI Analysis environment for the
 historical comparisons. In the read-only VMI GUI checkout, the reference

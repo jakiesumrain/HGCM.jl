@@ -6,6 +6,9 @@ minimum group size. An ADU is a camera intensity unit. This configuration
 turns off gradient splitting, so each retained group of connected pixels gets one
 intensity-weighted center. [Original speed and count benchmark](ANDOR.md)
 
+The larger `1105_1_ele` acquisition has a separate comparison using a
+per-pixel dark map. [1105_1_ele option tests](ANDOR_1105_1_ELE.md)
+
 ## How we made and measured the spectra
 
 A photoelectron spectrum (PES) shows intensity by electron energy.
@@ -121,8 +124,8 @@ of 1,048,577 is larger than the total number of pixels in a 1024 × 1024 frame.
 This turns off splitting for these frames.
 
 ```shell
-julia --threads=1 --project=. bin/hgcm.jl INPUT RESULTS/hgcm_split_off.h5 --threshold 30 --min-area 3 --overlap-area 1048577 --warmup
-julia --threads=1 --project=. bin/hgcm.jl INPUT RESULTS/hgcm_tuned.h5 --threshold 28 --min-area 2 --overlap-area 1048577 --warmup
+julia --threads=1 --project=. bin/hgcm.jl INPUT RESULTS/hgcm_split_off.h5 --threshold 30 --min-area 3 --overlap-area 1048577 --labeling stock --warmup
+julia --threads=1 --project=. bin/hgcm.jl INPUT RESULTS/hgcm_tuned.h5 --threshold 28 --min-area 2 --overlap-area 1048577 --labeling stock --warmup
 ```
 
 Run the Python examples in the VMI Analysis environment used for PicassoSR.

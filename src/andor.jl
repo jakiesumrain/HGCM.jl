@@ -31,14 +31,15 @@ end
 
 """
     run_andor(input, output, settings; batch_size=32, background=:sigma_clip,
-              warmup=false)
+              warmup=false, labeling=:runs, tiles=Threads.nthreads())
 
 Read Andor UInt16 HDF5 frames and write detections, frame counts, and timing
 data. A directory is read in filename order. Indices in the output are zero-based.
 The output must be a new file. See the README for the HDF5 schema.
 """
 function run_andor(input::AbstractString, output::AbstractString, settings::Settings;
-                   batch_size::Integer=32, background::Symbol=:sigma_clip, warmup::Bool=false)
+                   batch_size::Integer=32, background::Symbol=:sigma_clip, warmup::Bool=false,
+                   labeling::Symbol=:runs, tiles::Integer=Threads.nthreads())
     batch_size > 0 || throw(ArgumentError("batch_size must be positive"))
     background in (:none, :sigma_clip) || throw(ArgumentError("background must be :none or :sigma_clip"))
     paths = andor_paths(input)
@@ -46,7 +47,7 @@ function run_andor(input::AbstractString, output::AbstractString, settings::Sett
     ispath(output) && throw(ArgumentError("output already exists: $output"))
     isdir(dirname(output)) || throw(ArgumentError("output directory does not exist: $(dirname(output))"))
 
-    workspace, hits = Workspace(), Detection[]
+    workspace, hits = Workspace(; labeling, tiles), Detection[]
     frame_file, frame_row, frame_timestamp, frame_count = Int[], Int[], Int64[], Int[]
     frame_background, frame_background_s, frame_detect_s = Float64[], Float64[], Float64[]
     batch_first, batch_count, batch_read_s = Int[], Int[], Float64[]
@@ -106,6 +107,8 @@ function run_andor(input::AbstractString, output::AbstractString, settings::Sett
             attrs["min_area"] = settings.min_area
             attrs["overlap_area"] = settings.overlap_area
             attrs["merge_radius"] = settings.merge_radius
+            attrs["labeling"] = string(labeling)
+            attrs["tiles"] = labeling === :tiled ? workspace.labels.tile_limit : 1
             attrs["warmup_s"] = warmup_s
             file["files"] = basename.(paths)
             frames = create_group(file, "frames")
