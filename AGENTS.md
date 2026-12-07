@@ -2,9 +2,9 @@
 
 ## Project and workspace
 
-HGCM.jl finds electron flash centers in individual Julia matrices and in
-sequences of matrices. Keep the package focused on centroiding and
-preprocessing helpers such as scalar background estimation.
+HGCM.jl finds electron flash centers in one Julia frame matrix per call.
+Keep the package focused on centroiding and preprocessing helpers such as
+scalar background estimation.
 
 Keep experiment inputs read-only. Store local datasets, analysis scripts,
 and generated outputs under the ignored `results/` directory or outside this
@@ -33,5 +33,5 @@ Use the synthetic tests in `test/runtests.jl` for routine verification.
 ## Frame conventions
 
 - Keep the Julia image index order `image[x, y]` and one-based output positions.
-- Preserve detection order and reuse the workspace across frames. Each call
-  replaces the output vector, including when a frame has no detections.
+- Preserve detection order. Each call replaces the output vector, including
+  when the frame has no detections.

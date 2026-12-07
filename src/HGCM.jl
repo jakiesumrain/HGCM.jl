@@ -156,9 +156,9 @@ end
 """
     centroid!(detections, workspace, image, settings; background=0)
 
-Replace the output vector with detected positions in a one-based Julia matrix
-indexed as `image[x, y]`. The center of `image[1, 1]` is `(1.0, 1.0)`.
-A workspace can be reused for many frames and should belong to a single worker.
+Detect spots in one 2D frame indexed as `image[x, y]`. Replace the contents of
+`detections` with those spots and return the vector. The center of
+`image[1, 1]` is `(1.0, 1.0)`.
 """
 function centroid!(detections::Vector{Detection}, workspace::Workspace,
                    image::AbstractMatrix{<:Real}, settings::Settings; background::Real=0)

@@ -21,6 +21,7 @@ using HGCM
     @test hit.x ≈ 1 + 1/3
     @test hit.y == 1.0
     @test Detection(1, 2, 3, :moment).area == 0
+    @test_throws MethodError centroid!(hits, ws, zeros(UInt16, 2, 2, 1), settings)
     @test_throws ArgumentError Settings(threshold=NaN, overlap_area=20)
 end
 
@@ -90,20 +91,4 @@ end
     image = fill(UInt16(109), 10, 10)
     image[3, 4] = 65535
     @test clipped_background!(ws, image) == 109
-end
-
-@testset "Frame sequence with reusable workspace" begin
-    stack = zeros(UInt16, 8, 6, 3)
-    stack[2:3, 2, 1] .= 12
-    stack[6:7, 5, 3] .= 18
-    settings = Settings(threshold=5, min_area=2, overlap_area=9)
-    for labeling in (:runs, :tiled, :stock)
-        workspace, hits = Workspace(; labeling, tiles=2), Detection[]
-        hits_by_frame = map(eachslice(stack; dims=3)) do frame
-            copy(centroid!(hits, workspace, frame, settings))
-        end
-        @test length.(hits_by_frame) == [1, 0, 1]
-        @test (only(hits_by_frame[1]).x, only(hits_by_frame[1]).y) == (2.5, 2.0)
-        @test (only(hits_by_frame[3]).x, only(hits_by_frame[3]).y) == (6.5, 5.0)
-    end
 end
