@@ -11,6 +11,7 @@ using HGCM
     centroid!(hits, ws, image, settings; background=100)
     @test length(hits) == 1
     @test hits[1].method == :moment
+    @test hits[1].area == 2
     @test hits[1].x ≈ 4 + 1/3
     @test hits[1].y ≈ 3 + 1/3
     fill!(image, 100)
@@ -19,6 +20,7 @@ using HGCM
     hit = only(centroid!(hits, ws, image, settings; background=100))
     @test hit.x ≈ 1 + 1/3
     @test hit.y == 1.0
+    @test Detection(1, 2, 3, :moment).area == 0
     @test_throws ArgumentError Settings(threshold=NaN, overlap_area=20)
 end
 
@@ -32,6 +34,7 @@ end
     stock = centroid!(Detection[], Workspace(labeling=:stock), image, settings; background=100)
     @test length(stock) == 2
     @test stock[1].x == 9
+    @test [hit.area for hit in stock] == [6, 6]
     for tiles in (1, 2, 4, 8)
         ws, hits = Workspace(labeling=:tiled, tiles=tiles), Detection[]
         @test centroid!(hits, ws, image, settings; background=100) == stock
@@ -50,6 +53,8 @@ end
                  for (cx, cy, amplitude) in centers) for x in 1:30, y in 1:24]
     moment = Settings(threshold=6, overlap_area=1000)
     @test length(centroid!(hits, ws, image, moment)) == 1
+    area = count(>(moment.threshold), image)
+    @test only(hits).area == area
     gradient = Settings(threshold=6, overlap_area=20)
     @test length(centroid!(hits, ws, image, gradient)) == 2
     stock = centroid!(Detection[], Workspace(labeling=:stock), image, gradient)
@@ -58,9 +63,14 @@ end
     sort!(hits; by=hit->hit.x)
     for (hit, (x, y, _)) in zip(hits, centers)
         @test hit.method == :gradient
+        @test hit.area == area
         @test isapprox(hit.x, x; atol=0.15)
         @test isapprox(hit.y, y; atol=0.15)
     end
+    merged = Settings(threshold=6, overlap_area=20, merge_radius=20)
+    merged_hit = only(centroid!(hits, ws, image, merged))
+    @test merged_hit.method == :gradient
+    @test merged_hit.area == area
     image = zeros(15, 12)
     image[6:7, 7] .= 10
     plateau = Settings(threshold=1, min_area=1, overlap_area=1)

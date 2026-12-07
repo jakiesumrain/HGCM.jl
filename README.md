@@ -23,11 +23,15 @@ settings = Settings(threshold=5, overlap_area=9)
 workspace = Workspace()
 hits = Detection[]
 centroid!(hits, workspace, frame, settings)
+only(hits).area  # 3
 ```
 
 Pass a one-based matrix indexed as `frame[x, y]`. Each detection has one-based
 subpixel `x` and `y` positions, a peak `weight`, and a `method` of `:moment` or
-`:gradient`. The center of `frame[1, 1]` is `(1.0, 1.0)`.
+`:gradient`. The center of `frame[1, 1]` is `(1.0, 1.0)`. The `area` field
+counts the above-threshold pixels in the connected spot. If gradient splitting
+returns several centers from the same group, each center carries the full
+group area.
 Use `clipped_background!(workspace, frame)` to estimate a scalar background for
 a `UInt16` frame and pass it as `background` to `centroid!`. For a per-pixel dark
 map, subtract it in floating point before centroiding with `background=0`.
