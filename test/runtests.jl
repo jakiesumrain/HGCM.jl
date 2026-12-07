@@ -1,5 +1,4 @@
 using Test
-using HDF5
 using HGCM
 
 @testset "Centroid coordinates and connected pixels" begin
@@ -81,55 +80,18 @@ end
     @test clipped_background!(ws, image) == 109
 end
 
-@testset "Andor files, ordering and empty frames" begin
-    mktempdir() do dir
-        inputs = mkdir(joinpath(dir, "inputs"))
-        image = fill(UInt16(100), 12, 8, 2)
-        image[4:5, 3, 2] .= 125
-        meta = zeros(Int64, 5, 2)
-        meta[4, :] .= 1_700_000_000
-        meta[5, :] .= [0, 100]
-        for name in ("b.h5", "a.h5")
-            h5open(joinpath(inputs, name), "w") do file
-                group = create_group(file, "raw")
-                group["data"] = image
-                group["meta"] = meta
-            end
+@testset "Frame sequence with reusable workspace" begin
+    stack = zeros(UInt16, 8, 6, 3)
+    stack[2:3, 2, 1] .= 12
+    stack[6:7, 5, 3] .= 18
+    settings = Settings(threshold=5, min_area=2, overlap_area=9)
+    for labeling in (:runs, :tiled, :stock)
+        workspace, hits = Workspace(; labeling, tiles=2), Detection[]
+        hits_by_frame = map(eachslice(stack; dims=3)) do frame
+            copy(centroid!(hits, workspace, frame, settings))
         end
-        output = joinpath(dir, "results.h5")
-        settings = Settings(threshold=5, min_area=2, overlap_area=20)
-        summary = run_andor(inputs, output, settings; batch_size=1, warmup=true)
-        @test summary.frames == 4
-        @test summary.events == 2
-        h5open(output, "r") do file
-            @test read(attributes(file)["labeling"]) == "runs"
-            @test read(attributes(file)["tiles"]) == 1
-            @test read(file, "files") == ["a.h5", "b.h5"]
-            @test read(file, "frames/count") == [0, 1, 0, 1]
-            @test read(file, "frames/file_index") == [0, 0, 1, 1]
-            @test read(file, "frames/source_row") == [0, 1, 0, 1]
-            @test read(file, "frames/timestamp_ns")[2] == 1_700_000_000_000_000_100
-            @test read(file, "events/frame") == [1, 3]
-            @test read(file, "events/x") ≈ [3.5, 3.5]
-            @test read(file, "events/y") ≈ [2.0, 2.0]
-            @test read(file, "batches/first_frame") == collect(0:3)
-        end
-        for labeling in (:stock, :tiled)
-            comparison = joinpath(dir, "$labeling.h5")
-            result = run_andor(inputs, comparison, settings; labeling, tiles=4)
-            @test result.frames == summary.frames && result.events == summary.events
-            h5open(comparison, "r") do file
-                @test read(attributes(file)["labeling"]) == string(labeling)
-                @test read(attributes(file)["tiles"]) == (labeling === :tiled ? 4 : 1)
-                @test read(file, "frames/count") == [0, 1, 0, 1]
-                @test read(file, "events/frame") == [1, 3]
-                @test read(file, "events/x") == [3.5, 3.5]
-            end
-        end
-        empty_output = joinpath(dir, "empty.h5")
-        high_threshold = Settings(threshold=100, min_area=2, overlap_area=20)
-        run_andor(joinpath(inputs, "a.h5"), empty_output, high_threshold)
-        @test isempty(h5read(empty_output, "events/x"))
-        @test_throws ArgumentError run_andor(inputs, output, settings)
+        @test length.(hits_by_frame) == [1, 0, 1]
+        @test (only(hits_by_frame[1]).x, only(hits_by_frame[1]).y) == (1.5, 1.0)
+        @test (only(hits_by_frame[3]).x, only(hits_by_frame[3]).y) == (5.5, 4.0)
     end
 end

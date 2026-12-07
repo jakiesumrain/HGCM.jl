@@ -1,8 +1,6 @@
 module HGCM
 
-using HDF5
-
-export Settings, Workspace, Detection, centroid!, clipped_background!, run_andor
+export Settings, Workspace, Detection, centroid!, clipped_background!
 
 """Spot selection and overlap settings. Threshold is in background-subtracted ADU."""
 struct Settings
@@ -270,7 +268,5 @@ function runs_centroid!(detections, workspace, labels, image, settings, cut, bac
     end
     return nothing
 end
-
-include("andor.jl")
 
 end
