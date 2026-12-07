@@ -1,8 +1,6 @@
 module HGCM
 
-using HDF5
-
-export Settings, Workspace, Detection, centroid!, clipped_background!, run_andor
+export Settings, Workspace, Detection, centroid!, clipped_background!
 
 """Spot selection and overlap settings. Threshold is in background-subtracted ADU."""
 struct Settings
@@ -20,7 +18,7 @@ struct Settings
     end
 end
 
-"""Zero-based x/y. Weight is the peak signal or the sum of merged peak signals."""
+"""One-based subpixel x/y. Weight is the peak signal or the sum of merged peak signals."""
 struct Detection
     x::Float64
     y::Float64
@@ -28,14 +26,31 @@ struct Detection
     method::Symbol
 end
 
+include("labeling.jl")
+
+"""
+    Workspace(; labeling=:runs, tiles=Threads.nthreads())
+
+Scratch space for one caller. Use `:runs` for serial run-length labeling,
+`:tiled` for threaded strips, or `:stock` for the original flood fill.
+`tiles` sets the maximum number of strips for `:tiled`.
+"""
 mutable struct Workspace
     visited::BitMatrix
     queue::Vector{Int}
     candidates::Vector{Detection}
     histogram::Vector{Int}
+    labels::Union{Nothing,LabelWorkspace}
 end
 
-Workspace() = Workspace(falses(0, 0), Int[], Detection[], zeros(Int, 65536))
+Workspace(visited, queue, candidates, histogram) = Workspace(visited, queue, candidates, histogram, nothing)
+
+function Workspace(; labeling::Symbol=:runs, tiles::Integer=Threads.nthreads())
+    labeling in (:runs, :tiled, :stock) || throw(ArgumentError("labeling must be :runs, :tiled, or :stock"))
+    tiles > 0 || throw(ArgumentError("tiles must be positive"))
+    labels = labeling === :stock ? nothing : LabelWorkspace(labeling === :tiled ? Int(tiles) : 1)
+    return Workspace(falses(0, 0), Int[], Detection[], zeros(Int, 65536), labels)
+end
 
 """
     clipped_background!(workspace, image::AbstractMatrix{UInt16})
@@ -134,76 +149,124 @@ end
     centroid!(detections, workspace, image, settings; background=0)
 
 Replace the output vector with detected positions in a one-based Julia matrix
-indexed as image[x, y]. Report zero-based x and y. A workspace can be reused for
-many frames and should belong to a single worker.
+indexed as `image[x, y]`. The center of `image[1, 1]` is `(1.0, 1.0)`.
+A workspace can be reused for many frames and should belong to a single worker.
 """
 function centroid!(detections::Vector{Detection}, workspace::Workspace,
                    image::AbstractMatrix{<:Real}, settings::Settings; background::Real=0)
     Base.require_one_based_indexing(image)
     isfinite(background) || throw(ArgumentError("background must be finite"))
     empty!(detections)
-    width, height = size(image)
-    if size(workspace.visited) != size(image)
-        workspace.visited = falses(width, height)
-    else
-        fill!(workspace.visited, false)
-    end
-    visited, queue, candidates = workspace.visited, workspace.queue, workspace.candidates
+    isempty(image) && return detections
+    labels = workspace.labels
     cut = settings.threshold + background
-    @inbounds for index in 1:length(image)
-        image[index] > cut && !visited[index] || continue
-        empty!(queue)
-        push!(queue, index)
-        visited[index] = true
-        head = 1
-        weight = mx = my = peak = 0.0
-        while head <= length(queue)
-            current = queue[head]
-            head += 1
-            y, x = divrem(current - 1, width)
-            y += 1
-            x += 1
-            value = Float64(image[current]) - background
-            weight += value
-            mx += value * (x - 1)
-            my += value * (y - 1)
-            peak = max(peak, value)
-            for ny in max(y - 1, 1):min(y + 1, height), nx in max(x - 1, 1):min(x + 1, width)
-                neighbor = nx + (ny - 1) * width
-                if !visited[neighbor] && image[neighbor] > cut
-                    visited[neighbor] = true
-                    push!(queue, neighbor)
-                end
-            end
-        end
-
-        length(queue) >= settings.min_area || continue
-        if length(queue) >= settings.overlap_area
-            empty!(candidates)
-            for current in queue
-                y, x = divrem(current - 1, width)
-                y += 1
-                x += 1
-                1 < x < width && 1 < y < height || continue
-                value = image[x, y]
-                axis_peak(image[x - 1, y], value, image[x + 1, y]) || continue
-                axis_peak(image[x, y - 1], value, image[x, y + 1]) || continue
-                sx = gradient_offset(image, x, y, 1, 0, width, height)
-                sy = gradient_offset(image, x, y, 0, 1, width, height)
-                peak_value = Float64(value) - background
-                merge_candidate!(candidates, Detection(x - 1 + sx, y - 1 + sy, peak_value, :gradient),
-                                 settings.merge_radius)
-            end
-            if !isempty(candidates)
-                append!(detections, candidates)
-                continue
-            end
-        end
-        push!(detections, Detection(mx / weight, my / weight, peak, :moment))
+    if labels === nothing || promote_type(Float64, typeof(background)) !== Float64
+        flood_centroid!(detections, workspace, image, settings, cut, background)
+    else
+        runs_centroid!(detections, workspace, labels, image, settings, cut, background)
     end
     return detections
 end
 
-include("andor.jl")
+function reset_visited!(workspace, dimensions)
+    if size(workspace.visited) != dimensions
+        workspace.visited = falses(dimensions)
+    else
+        fill!(workspace.visited, false)
+    end
+    return workspace.visited
+end
+
+function trace_component!(workspace, image, index, cut, background)
+    width, height = size(image)
+    visited, queue = workspace.visited, workspace.queue
+    empty!(queue)
+    push!(queue, index)
+    @inbounds visited[index] = true
+    head = 1
+    weight = mx = my = peak = 0.0
+    @inbounds while head <= length(queue)
+        current = queue[head]
+        head += 1
+        y, x = divrem(current - 1, width)
+        y += 1
+        x += 1
+        value = Float64(image[current]) - background
+        weight += value
+        mx += value * x
+        my += value * y
+        peak = max(peak, value)
+        for ny in max(y - 1, 1):min(y + 1, height), nx in max(x - 1, 1):min(x + 1, width)
+            neighbor = nx + (ny - 1) * width
+            if !visited[neighbor] && image[neighbor] > cut
+                visited[neighbor] = true
+                push!(queue, neighbor)
+            end
+        end
+    end
+    return weight, mx, my, peak
+end
+
+function append_traced!(detections, workspace, image, settings, background, weight, mx, my, peak)
+    queue, candidates = workspace.queue, workspace.candidates
+    if length(queue) >= settings.overlap_area
+        width, height = size(image)
+        empty!(candidates)
+        @inbounds for current in queue
+            y, x = divrem(current - 1, width)
+            y += 1
+            x += 1
+            1 < x < width && 1 < y < height || continue
+            value = image[x, y]
+            axis_peak(image[x - 1, y], value, image[x + 1, y]) || continue
+            axis_peak(image[x, y - 1], value, image[x, y + 1]) || continue
+            sx = gradient_offset(image, x, y, 1, 0, width, height)
+            sy = gradient_offset(image, x, y, 0, 1, width, height)
+            peak_value = Float64(value) - background
+            merge_candidate!(candidates, Detection(x + sx, y + sy, peak_value, :gradient),
+                             settings.merge_radius)
+        end
+        if !isempty(candidates)
+            append!(detections, candidates)
+            return nothing
+        end
+    end
+    push!(detections, Detection(mx / weight, my / weight, peak, :moment))
+    return nothing
+end
+
+function flood_centroid!(detections, workspace, image, settings, cut, background)
+    visited = reset_visited!(workspace, size(image))
+    @inbounds for index in 1:length(image)
+        image[index] > cut && !visited[index] || continue
+        moments = trace_component!(workspace, image, index, cut, background)
+        length(workspace.queue) >= settings.min_area || continue
+        append_traced!(detections, workspace, image, settings, background, moments...)
+    end
+    return nothing
+end
+
+function runs_centroid!(detections, workspace, labels, image, settings, cut, background)
+    parents, components = label_components!(labels, image, cut, background)
+    visited_ready = false
+    @inbounds for i in eachindex(parents)
+        parents[i] == i || continue
+        component = components[i]
+        component.area >= settings.min_area || continue
+        if component.area >= settings.overlap_area
+            if !visited_ready
+                reset_visited!(workspace, size(image))
+                visited_ready = true
+            end
+            # Candidate merging depends on order. Replay the original queue only for this group.
+            moments = trace_component!(workspace, image, component.first_pixel, cut, background)
+            append_traced!(detections, workspace, image, settings, background, moments...)
+        else
+            push!(detections, Detection(component.mx / component.weight, component.my / component.weight,
+                                        component.peak, :moment))
+        end
+    end
+    return nothing
+end
 
 end
