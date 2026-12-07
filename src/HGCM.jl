@@ -18,13 +18,21 @@ struct Settings
     end
 end
 
-"""One-based subpixel x/y. Weight is the peak signal or the sum of merged peak signals."""
+"""
+One-based subpixel x/y. Weight is the peak signal or the sum of merged peak signals.
+`area` counts the above-threshold pixels in the connected group. Gradient
+detections from the same group share its area.
+"""
 struct Detection
     x::Float64
     y::Float64
     weight::Float64
     method::Symbol
+    area::Int
 end
+
+# A manually constructed detection can omit its area.
+Detection(x, y, weight, method) = Detection(x, y, weight, method, 0)
 
 include("labeling.jl")
 
@@ -139,7 +147,7 @@ function merge_candidate!(candidates, candidate, radius)
         candidates[closest] = Detection(
             first.x + weight * (candidate.x - first.x),
             first.y + weight * (candidate.y - first.y),
-            first.weight + candidate.weight, :gradient,
+            first.weight + candidate.weight, :gradient, first.area,
         )
     end
     return nothing
@@ -148,9 +156,9 @@ end
 """
     centroid!(detections, workspace, image, settings; background=0)
 
-Replace the output vector with detected positions in a one-based Julia matrix
-indexed as `image[x, y]`. The center of `image[1, 1]` is `(1.0, 1.0)`.
-A workspace can be reused for many frames and should belong to a single worker.
+Detect spots in one 2D frame indexed as `image[x, y]`. Replace the contents of
+`detections` with those spots and return the vector. The center of
+`image[1, 1]` is `(1.0, 1.0)`.
 """
 function centroid!(detections::Vector{Detection}, workspace::Workspace,
                    image::AbstractMatrix{<:Real}, settings::Settings; background::Real=0)
@@ -209,7 +217,8 @@ end
 
 function append_traced!(detections, workspace, image, settings, background, weight, mx, my, peak)
     queue, candidates = workspace.queue, workspace.candidates
-    if length(queue) >= settings.overlap_area
+    area = length(queue)
+    if area >= settings.overlap_area
         width, height = size(image)
         empty!(candidates)
         @inbounds for current in queue
@@ -223,7 +232,7 @@ function append_traced!(detections, workspace, image, settings, background, weig
             sx = gradient_offset(image, x, y, 1, 0, width, height)
             sy = gradient_offset(image, x, y, 0, 1, width, height)
             peak_value = Float64(value) - background
-            merge_candidate!(candidates, Detection(x + sx, y + sy, peak_value, :gradient),
+            merge_candidate!(candidates, Detection(x + sx, y + sy, peak_value, :gradient, area),
                              settings.merge_radius)
         end
         if !isempty(candidates)
@@ -231,7 +240,7 @@ function append_traced!(detections, workspace, image, settings, background, weig
             return nothing
         end
     end
-    push!(detections, Detection(mx / weight, my / weight, peak, :moment))
+    push!(detections, Detection(mx / weight, my / weight, peak, :moment, area))
     return nothing
 end
 
@@ -263,7 +272,7 @@ function runs_centroid!(detections, workspace, labels, image, settings, cut, bac
             append_traced!(detections, workspace, image, settings, background, moments...)
         else
             push!(detections, Detection(component.mx / component.weight, component.my / component.weight,
-                                        component.peak, :moment))
+                                        component.peak, :moment, component.area))
         end
     end
     return nothing

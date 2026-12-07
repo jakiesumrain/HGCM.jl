@@ -20,30 +20,19 @@ using HGCM
 frame = zeros(UInt16, 7, 5)
 frame[3:5, 3] .= (12, 20, 12)
 settings = Settings(threshold=5, overlap_area=9)
-workspace = Workspace()
-hits = Detection[]
-centroid!(hits, workspace, frame, settings)
+hits = centroid!(Detection[], Workspace(), frame, settings)
+only(hits).area  # 3
 ```
 
-Pass a one-based matrix indexed as `frame[x, y]`. Each detection has one-based
+Pass one 2D frame matrix indexed as `frame[x, y]`. Each detection has one-based
 subpixel `x` and `y` positions, a peak `weight`, and a `method` of `:moment` or
-`:gradient`. The center of `frame[1, 1]` is `(1.0, 1.0)`.
+`:gradient`. The center of `frame[1, 1]` is `(1.0, 1.0)`. The `area` field
+counts the above-threshold pixels in the connected spot. If gradient splitting
+returns several centers from the same group, each center carries the full
+group area.
 Use `clipped_background!(workspace, frame)` to estimate a scalar background for
 a `UInt16` frame and pass it as `background` to `centroid!`. For a per-pixel dark
 map, subtract it in floating point before centroiding with `background=0`.
-
-## Centroid a sequence of frames
-
-For a collection of matrices, reuse the workspace and detection vector. A stack
-indexed as `stack[x, y, frame]` can supply frames with `eachslice(stack; dims=3)`.
-`centroid!` replaces the contents of `hits` on each call. Copy the vector if
-you need to keep the detections for that frame.
-
-```julia
-hits_by_frame = map(frames) do frame
-    copy(centroid!(hits, workspace, frame, settings))
-end
-```
 
 ## Centroiding options
 
@@ -56,6 +45,9 @@ end
 
 Set the overlap area above the number of pixels in a frame to disable gradient
 splitting. With `centroid!`, this can be `length(frame) + 1`.
+
+See the [parameter selection guide](docs/parameter-selection.md) for a worked
+example with experimental spectra.
 
 Choose the labeling backend with `Workspace(labeling=...)`.
 
