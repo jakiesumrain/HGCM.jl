@@ -1,6 +1,6 @@
 # HGCM.jl
 
-HGCM finds electron flash centers in detector frames and returns zero-based subpixel
+HGCM finds electron flash centers in detector frames and returns one-based subpixel
 positions. It implements the hybrid gradient–center-of-mass method described by
 DeWitt et al. [Paper and method](https://doi.org/10.1021/acs.jpca.2c06214)
 
@@ -25,8 +25,9 @@ hits = Detection[]
 centroid!(hits, workspace, frame, settings)
 ```
 
-Pass a one-based matrix indexed as `frame[x, y]`. Each detection has zero-based
-`x` and `y` positions, a peak `weight`, and a `method` of `:moment` or `:gradient`.
+Pass a one-based matrix indexed as `frame[x, y]`. Each detection has one-based
+subpixel `x` and `y` positions, a peak `weight`, and a `method` of `:moment` or
+`:gradient`. The center of `frame[1, 1]` is `(1.0, 1.0)`.
 Use `clipped_background!(workspace, frame)` to estimate a scalar background for
 a `UInt16` frame and pass it as `background` to `centroid!`. For a per-pixel dark
 map, subtract it in floating point before centroiding with `background=0`.

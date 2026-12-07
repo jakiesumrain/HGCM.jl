@@ -80,7 +80,7 @@ function label_strip!(strip, image, rows, cut, background; seams=false)
             while x <= width && image[x, y] > cut
                 value = Float64(image[x, y]) - background
                 weight += value
-                mx += value * (x - 1)
+                mx += value * x
                 peak = max(peak, value)
                 x += 1
             end
@@ -96,8 +96,7 @@ function label_strip!(strip, image, rows, cut, background; seams=false)
                 label = iszero(label) ? linked : join_labels!(parents, components, label, linked)
                 neighbor += 1
             end
-            run = Component(left + (y - 1) * width, right - left + 1, weight, mx,
-                            weight * (y - 1), peak)
+            run = Component(left + (y - 1) * width, right - left + 1, weight, mx, weight * y, peak)
             if iszero(label)
                 label = length(parents) + 1
                 push!(parents, label)

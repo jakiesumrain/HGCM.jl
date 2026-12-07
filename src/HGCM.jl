@@ -18,7 +18,7 @@ struct Settings
     end
 end
 
-"""Zero-based x/y. Weight is the peak signal or the sum of merged peak signals."""
+"""One-based subpixel x/y. Weight is the peak signal or the sum of merged peak signals."""
 struct Detection
     x::Float64
     y::Float64
@@ -149,8 +149,8 @@ end
     centroid!(detections, workspace, image, settings; background=0)
 
 Replace the output vector with detected positions in a one-based Julia matrix
-indexed as image[x, y]. Report zero-based x and y. A workspace can be reused for
-many frames and should belong to a single worker.
+indexed as `image[x, y]`. The center of `image[1, 1]` is `(1.0, 1.0)`.
+A workspace can be reused for many frames and should belong to a single worker.
 """
 function centroid!(detections::Vector{Detection}, workspace::Workspace,
                    image::AbstractMatrix{<:Real}, settings::Settings; background::Real=0)
@@ -193,8 +193,8 @@ function trace_component!(workspace, image, index, cut, background)
         x += 1
         value = Float64(image[current]) - background
         weight += value
-        mx += value * (x - 1)
-        my += value * (y - 1)
+        mx += value * x
+        my += value * y
         peak = max(peak, value)
         for ny in max(y - 1, 1):min(y + 1, height), nx in max(x - 1, 1):min(x + 1, width)
             neighbor = nx + (ny - 1) * width
@@ -223,7 +223,7 @@ function append_traced!(detections, workspace, image, settings, background, weig
             sx = gradient_offset(image, x, y, 1, 0, width, height)
             sy = gradient_offset(image, x, y, 0, 1, width, height)
             peak_value = Float64(value) - background
-            merge_candidate!(candidates, Detection(x - 1 + sx, y - 1 + sy, peak_value, :gradient),
+            merge_candidate!(candidates, Detection(x + sx, y + sy, peak_value, :gradient),
                              settings.merge_radius)
         end
         if !isempty(candidates)

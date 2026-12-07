@@ -11,12 +11,14 @@ using HGCM
     centroid!(hits, ws, image, settings; background=100)
     @test length(hits) == 1
     @test hits[1].method == :moment
-    @test hits[1].x ≈ 3 + 1/3
-    @test hits[1].y ≈ 2 + 1/3
+    @test hits[1].x ≈ 4 + 1/3
+    @test hits[1].y ≈ 3 + 1/3
     fill!(image, 100)
     @test isempty(centroid!(hits, ws, image, settings; background=100))
     image[1:2, 1] .= [120, 110]
-    @test only(centroid!(hits, ws, image, settings; background=100)).x ≈ 1/3
+    hit = only(centroid!(hits, ws, image, settings; background=100))
+    @test hit.x ≈ 1 + 1/3
+    @test hit.y == 1.0
     @test_throws ArgumentError Settings(threshold=NaN, overlap_area=20)
 end
 
@@ -29,7 +31,7 @@ end
     settings = Settings(threshold=5, min_area=6, overlap_area=61)
     stock = centroid!(Detection[], Workspace(labeling=:stock), image, settings; background=100)
     @test length(stock) == 2
-    @test stock[1].x == 8
+    @test stock[1].x == 9
     for tiles in (1, 2, 4, 8)
         ws, hits = Workspace(labeling=:tiled, tiles=tiles), Detection[]
         @test centroid!(hits, ws, image, settings; background=100) == stock
@@ -43,8 +45,8 @@ end
 
 @testset "Gradient resolution of overlapping flashes" begin
     ws, hits = Workspace(), Detection[]
-    centers = ((9.25, 11.2, 140.0), (16.1, 11.35, 108.0))
-    image = [sum(amplitude * exp(-((x - 1 - cx)^2 + (y - 1 - cy)^2) / (2 * 1.6^2))
+    centers = ((10.25, 12.2, 140.0), (17.1, 12.35, 108.0))
+    image = [sum(amplitude * exp(-((x - cx)^2 + (y - cy)^2) / (2 * 1.6^2))
                  for (cx, cy, amplitude) in centers) for x in 1:30, y in 1:24]
     moment = Settings(threshold=6, overlap_area=1000)
     @test length(centroid!(hits, ws, image, moment)) == 1
@@ -62,7 +64,7 @@ end
     image = zeros(15, 12)
     image[6:7, 7] .= 10
     plateau = Settings(threshold=1, min_area=1, overlap_area=1)
-    @test only(centroid!(hits, ws, image, plateau)).x ≈ 5.5
+    @test only(centroid!(hits, ws, image, plateau)).x ≈ 6.5
     image[1:2, 1] .= [12, 8]
     stock = centroid!(Detection[], Workspace(labeling=:stock), image, plateau)
     @test stock[1].method == :moment
@@ -91,7 +93,7 @@ end
             copy(centroid!(hits, workspace, frame, settings))
         end
         @test length.(hits_by_frame) == [1, 0, 1]
-        @test (only(hits_by_frame[1]).x, only(hits_by_frame[1]).y) == (1.5, 1.0)
-        @test (only(hits_by_frame[3]).x, only(hits_by_frame[3]).y) == (5.5, 4.0)
+        @test (only(hits_by_frame[1]).x, only(hits_by_frame[1]).y) == (2.5, 2.0)
+        @test (only(hits_by_frame[3]).x, only(hits_by_frame[3]).y) == (6.5, 5.0)
     end
 end

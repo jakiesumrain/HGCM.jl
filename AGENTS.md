@@ -32,6 +32,6 @@ Use the synthetic tests in `test/runtests.jl` for routine verification.
 
 ## Frame conventions
 
-- Keep the Julia image index order `image[x, y]` and zero-based output positions.
+- Keep the Julia image index order `image[x, y]` and one-based output positions.
 - Preserve detection order and reuse the workspace across frames. Each call
   replaces the output vector, including when a frame has no detections.
