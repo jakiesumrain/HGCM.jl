@@ -83,6 +83,39 @@ end
     @test isequal(centroid!(hits, Workspace(labeling=:tiled, tiles=2), image, plateau), stock)
 end
 
+@testset "Finalized detection callbacks" begin
+    centers = ((10.25, 12.2, 140.0), (17.1, 12.35, 108.0))
+    image = [100 + sum(amplitude * exp(-((x - cx)^2 + (y - cy)^2) / (2 * 1.6^2))
+                       for (cx, cy, amplitude) in centers) for x in 1:30, y in 1:24]
+    image[2:3, 3] .= [117, 125]
+    settings = Settings(threshold=6, min_area=2, overlap_area=20)
+    expected = centroid!(Detection[], Workspace(labeling=:stock), image, settings; background=100)
+    @test [hit.method for hit in expected] == [:moment, :gradient, :gradient]
+
+    for labeling in (:stock, :runs, :tiled)
+        ws = Workspace(; labeling, tiles=4)
+        actual = Detection[]
+        result = foreach_detection!(ws, image, settings; background=100) do hit
+            push!(actual, hit)
+        end
+        @test isnothing(result)
+        @test isequal(actual, expected)
+        @test isequal(centroid!(Detection[], ws, image, settings; background=100), actual)
+
+        for empty_frame in (zeros(0, 0), fill(100.0, 5, 5))
+            @test isnothing(foreach_detection!(_ -> error("Unexpected detection"),
+                                               ws, empty_frame, settings; background=100))
+        end
+        @test_throws ArgumentError foreach_detection!(_ -> error("Unexpected detection"),
+                                                       ws, image, settings; background=Inf)
+        @test_throws ErrorException foreach_detection!(_ -> error("Stopped by callback"),
+                                                       ws, image, settings; background=100)
+        empty!(actual)
+        foreach_detection!(hit -> push!(actual, hit), ws, image, settings; background=100)
+        @test isequal(actual, expected)
+    end
+end
+
 @testset "UInt16 background" begin
     ws = Workspace()
     @test clipped_background!(ws, fill(UInt16(110), 2, 4)) == 110
