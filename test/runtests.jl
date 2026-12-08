@@ -1,6 +1,43 @@
 using Test
 using HGCM
 
+@testset "Joint flash-profile fitting" begin
+    profile = [exp(-(x^2 + y^2) / 2) for x in -3:3, y in -3:3]
+    fit = FlashFit(profile; min_amplitude=28)
+    settings = Settings(threshold=15, min_area=2, overlap_area=10, flash_fit=fit)
+    image = fill(60.0, 35, 27)
+    image[10:16, 11:17] .+= 140 .* profile
+    image[13:19, 11:17] .+= 105 .* profile
+    image[26:27, 20] .= 100 # An isolated component below overlap_area.
+
+    expected = nothing
+    for labeling in (:stock, :runs, :tiled)
+        workspace = Workspace(; labeling, tiles=3)
+        hits = centroid!(Detection[], workspace, image, settings; background=60)
+        hit1, hit2 = sort(filter(hit -> hit.method === :profile, hits); by=hit -> hit.x)
+        @test hit1.x ≈ 13 atol=0.25
+        @test hit2.x ≈ 16 atol=0.25
+        @test hit1.y ≈ 14 atol=0.25
+        @test hit2.y ≈ 14 atol=0.25
+        @test hit1.weight ≈ 140 atol=12
+        @test hit2.weight ≈ 105 atol=12
+        @test hit1.area == hit2.area >= 10
+        @test only(filter(hit -> hit.method === :moment, hits)).area == 2
+        expected === nothing && (expected = copy(hits))
+        @test hits == expected
+
+        streamed = Detection[]
+        foreach_detection!(workspace, image, settings; background=60) do hit
+            push!(streamed, hit)
+        end
+        @test streamed == hits
+        @test isempty(centroid!(hits, workspace, fill(60.0, size(image)), settings; background=60))
+    end
+
+    @test_throws ArgumentError FlashFit(zeros(3, 3); min_amplitude=10)
+    @test_throws ArgumentError FlashFit(ones(4, 3); min_amplitude=10)
+end
+
 @testset "Centroid coordinates and connected pixels" begin
     ws, hits = Workspace(), Detection[]
     settings = Settings(threshold=5, min_area=2, overlap_area=20)

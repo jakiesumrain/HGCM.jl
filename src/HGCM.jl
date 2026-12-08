@@ -1,6 +1,8 @@
 module HGCM
 
-export Settings, Workspace, Detection, centroid!, foreach_detection!, clipped_background!
+export Settings, Workspace, Detection, FlashFit, centroid!, foreach_detection!, clipped_background!
+
+include("flash_fit.jl")
 
 """Spot selection and overlap settings. Threshold is in background-subtracted ADU."""
 struct Settings
@@ -8,19 +10,22 @@ struct Settings
     min_area::Int
     overlap_area::Int
     merge_radius::Float64
+    flash_fit::Union{Nothing,FlashFit}
 
-    function Settings(; threshold, min_area=3, overlap_area, merge_radius=1.5)
+    function Settings(; threshold, min_area=3, overlap_area, merge_radius=1.5,
+                      flash_fit::Union{Nothing,FlashFit}=nothing)
         isfinite(threshold) && threshold > 0 || throw(ArgumentError("threshold must be finite and positive"))
         min_area >= 1 || throw(ArgumentError("min_area must be positive"))
         overlap_area >= min_area || throw(ArgumentError("overlap_area must be at least min_area"))
         isfinite(merge_radius) && merge_radius >= 0 || throw(ArgumentError("merge_radius must be finite and nonnegative"))
-        new(threshold, min_area, overlap_area, merge_radius)
+        new(threshold, min_area, overlap_area, merge_radius, flash_fit)
     end
 end
 
 """
-One-based subpixel x/y. Weight is the peak signal or the sum of merged peak signals.
-`area` counts the above-threshold pixels in the connected group. Gradient
+One-based subpixel x/y. Weight is the peak signal, the sum of merged peak
+signals, or the fitted peak amplitude for `:profile` detections.
+`area` counts the above-threshold pixels in the connected group. Multiple
 detections from the same group share its area.
 """
 struct Detection
@@ -170,6 +175,7 @@ end
 Call `emit(detection)` once per finalized detection in the same order as
 `centroid!`. Calls are synchronous and serial, including with tiled labeling.
 Gradient detections are emitted after candidate merging for their component.
+Profile detections are emitted after refitting their component.
 Callback return values are ignored. This function returns `nothing`.
 
 Pass the image and background in the same units as for `centroid!`. Keep the
@@ -242,6 +248,10 @@ function append_traced!(detections, workspace, image, settings, background, weig
     queue, candidates = workspace.queue, workspace.candidates
     area = length(queue)
     if area >= settings.overlap_area
+        if settings.flash_fit !== nothing
+            fit_component!(detections, image, queue, settings.flash_fit, background)
+            return nothing
+        end
         width, height = size(image)
         empty!(candidates)
         grid = workspace.candidate_grid

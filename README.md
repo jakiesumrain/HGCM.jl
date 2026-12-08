@@ -31,11 +31,12 @@ contents of `hits` with that frame’s detections and returns the same vector.
 When you finish reading the detections, reuse `workspace` and `hits` for the
 next frame.
 
-Each detection has one-based subpixel `x` and `y` positions and a `method` of
-`:moment` or `:gradient`. The center of `frame[1, 1]` is `(1.0, 1.0)`.
-`weight` is the peak signal or the sum of merged peak signals. `area` counts
-above-threshold pixels in the connected group. When gradient splitting returns
-several centers from a group, each center carries the full group area.
+Each detection has one-based subpixel `x` and `y` positions. Its `method` is
+`:moment`, `:gradient`, or `:profile`. The center of `frame[1, 1]` is
+`(1.0, 1.0)`. `weight` is the peak signal, the sum of merged peak signals,
+or the fitted peak amplitude. `area` counts above-threshold pixels in the
+connected group. When a group yields several detections, each detection
+carries the full group area.
 
 Use `clipped_background!(workspace, frame)` to estimate a scalar background for
 a `UInt16` frame and pass it as `background` to either centroiding function.
@@ -70,6 +71,7 @@ a direct callback into a pBASEX spectrum accumulator.
 | `min_area` (default 3 pixels) | Minimum number of above-threshold pixels in a spot. Pixels connect along an edge or a corner. |
 | `overlap_area` (required) | Minimum spot area for a gradient peak search. Smaller spots and spots with no usable gradient peak yield one intensity-weighted center. Must be at least the minimum area. |
 | `merge_radius` (default 1.5 pixels) | Merge gradient candidates within a spot when their distance is below this radius. A radius of zero disables merging. |
+| `flash_fit` (default `nothing`) | Use a prepared `FlashFit` to resolve groups at or above `overlap_area`. |
 
 Set `overlap_area=length(frame) + 1` to disable gradient splitting. HGCM
 automatically uses a spatial grid to find nearby gradient candidates when
@@ -90,6 +92,32 @@ In tiled mode, `Workspace(labeling=:tiled, tiles=N)` limits the strips per
 frame. The limit defaults to the Julia compute thread count. Start Julia with
 `--threads=N` to supply multiple compute threads. The tiled backend uses a
 serial scan for non-strided matrices.
+
+## Fit overlapping flash profiles
+
+Build an odd-sized `profile[x, y]` matrix from aligned, background-corrected
+isolated flashes. Center the profile on its middle pixel and include the
+flash tails. Use the same detector settings as in the frames to be processed.
+
+```julia
+flash_fit = FlashFit(profile; min_amplitude=35, min_separation=2.0)
+settings = Settings(threshold=28, min_area=2, overlap_area=200, flash_fit=flash_fit)
+centroid!(hits, workspace, frame, settings; background)
+```
+
+`min_amplitude` is the minimum fitted peak signal in the frame’s intensity
+units. Calibrate it on known overlaps and backgrounds. The values in the
+example are starting points. For each eligible group, HGCM fits shifted
+copies of the profile to residual peaks and refits their positions and
+amplitudes together through repeated updates. It estimates a local constant
+background in each fit window. Positions use a quarter-pixel grid.
+
+Groups smaller than `overlap_area` use intensity moments. A fitted group
+can yield zero or more detections. Use `FlashFit(...; saturation=level)`
+to mask pixels at or above a known saturation value in the supplied frame.
+Fitted peaks require a full fit window inside the detector. Match the
+profile and fit options to the detector before using fitted counts in a
+quantitative spectrum.
 
 ## Develop
 
