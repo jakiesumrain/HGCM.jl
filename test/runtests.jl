@@ -83,6 +83,52 @@ end
     @test isequal(centroid!(hits, Workspace(labeling=:tiled, tiles=2), image, plateau), stock)
 end
 
+@testset "Spatial gradient candidate merging" begin
+    candidate(x, y, weight=1.0) = Detection(x, y, weight, :gradient, 12)
+    function compare(candidates, radius, extent=64)
+        grid = HGCM.CandidateGrid()
+        HGCM.reset_candidate_grid!(grid, radius, extent)
+        linear, spatial = Detection[], Detection[]
+        for hit in candidates
+            HGCM.merge_candidate!(linear, hit, radius)
+            HGCM.merge_candidate!(spatial, grid, hit, radius)
+            @test isequal(spatial, linear)
+        end
+        return spatial
+    end
+
+    # Equal distances across cells choose the first insertion regardless of
+    # the order in which the grid visits those cells.
+    tie = [candidate(4, 2), candidate(2, 2), candidate(3, 2)]
+    result = compare(tie, 1.5)
+    @test result[1].x == 3.5
+    @test result[2].x == 2.0
+
+    # A merge crosses a cell boundary. The next hit can only see the new cell.
+    moved = [candidate(1.8, 2), candidate(3.2, 2, 10), candidate(4.4, 2)]
+    @test length(compare(moved, 1.5)) == 1
+
+    # A point at exactly the radius stays separate.
+    @test length(compare([candidate(1.0, 1), candidate(2.5, 1)], 1.5)) == 2
+    @test length(compare([candidate(1.0, 1), candidate(prevfloat(2.5), 1)], 1.5)) == 1
+    compare([candidate(NaN, 2), candidate(3, 2), candidate(3.1, 2)], 1.5)
+    compare([candidate(1.0e30, 2), candidate(1.0e30, 2)], 1.5)
+
+    # Exercise subpixel distances, negative grid coordinates, repeated hits,
+    # and reset the grid between components with different radii.
+    grid = HGCM.CandidateGrid()
+    for radius in (0.0, nextfloat(0.0), 0.2, 1.0, 1.5, 3.0, 50.0, 100.0)
+        HGCM.reset_candidate_grid!(grid, radius, 64)
+        linear, spatial = Detection[], Detection[]
+        for i in 1:240
+            hit = candidate(mod(47i, 113)/8 - 2, mod(19i, 79)/8 - 2, 1 + mod(i, 7))
+            HGCM.merge_candidate!(linear, hit, radius)
+            HGCM.merge_candidate!(spatial, grid, hit, radius)
+            @test isequal(spatial, linear)
+        end
+    end
+end
+
 @testset "UInt16 background" begin
     ws = Workspace()
     @test clipped_background!(ws, fill(UInt16(110), 2, 4)) == 110

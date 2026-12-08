@@ -35,6 +35,7 @@ end
 Detection(x, y, weight, method) = Detection(x, y, weight, method, 0)
 
 include("labeling.jl")
+include("candidate_grid.jl")
 
 """
     Workspace(; labeling=:runs, tiles=Threads.nthreads())
@@ -49,9 +50,12 @@ mutable struct Workspace
     candidates::Vector{Detection}
     histogram::Vector{Int}
     labels::Union{Nothing,LabelWorkspace}
+    candidate_grid::CandidateGrid
 end
 
 Workspace(visited, queue, candidates, histogram) = Workspace(visited, queue, candidates, histogram, nothing)
+Workspace(visited, queue, candidates, histogram, labels) =
+    Workspace(visited, queue, candidates, histogram, labels, CandidateGrid())
 
 function Workspace(; labeling::Symbol=:runs, tiles::Integer=Threads.nthreads())
     labeling in (:runs, :tiled, :stock) || throw(ArgumentError("labeling must be :runs, :tiled, or :stock"))
@@ -129,30 +133,6 @@ end
     return side * center / (center - other)
 end
 
-function merge_candidate!(candidates, candidate, radius)
-    closest = 0
-    min_distance = radius^2
-    for (i, first) in enumerate(candidates)
-        distance = (candidate.x - first.x)^2 + (candidate.y - first.y)^2
-        if distance < min_distance
-            min_distance = distance
-            closest = i
-        end
-    end
-    if closest == 0
-        push!(candidates, candidate)
-    else
-        first = candidates[closest]
-        weight = candidate.weight / (first.weight + candidate.weight)
-        candidates[closest] = Detection(
-            first.x + weight * (candidate.x - first.x),
-            first.y + weight * (candidate.y - first.y),
-            first.weight + candidate.weight, :gradient, first.area,
-        )
-    end
-    return nothing
-end
-
 """
     centroid!(detections, workspace, image, settings; background=0)
 
@@ -221,6 +201,8 @@ function append_traced!(detections, workspace, image, settings, background, weig
     if area >= settings.overlap_area
         width, height = size(image)
         empty!(candidates)
+        grid = workspace.candidate_grid
+        reset_candidate_grid!(grid, settings.merge_radius, max(width, height))
         @inbounds for current in queue
             y, x = divrem(current - 1, width)
             y += 1
@@ -232,7 +214,7 @@ function append_traced!(detections, workspace, image, settings, background, weig
             sx = gradient_offset(image, x, y, 1, 0, width, height)
             sy = gradient_offset(image, x, y, 0, 1, width, height)
             peak_value = Float64(value) - background
-            merge_candidate!(candidates, Detection(x + sx, y + sy, peak_value, :gradient, area),
+            merge_candidate!(candidates, grid, Detection(x + sx, y + sy, peak_value, :gradient, area),
                              settings.merge_radius)
         end
         if !isempty(candidates)
