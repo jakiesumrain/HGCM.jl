@@ -47,6 +47,7 @@ HGCM requires at least one positive profile value.
 To measure a profile, select isolated flashes recorded at the same detector settings.
 Subtract the local background from each flash patch. Align each patch at subpixel precision.
 Normalize the patches before you combine them. Use enough pixels to include the flash tails.
+[Calibration procedure and worked example](flash-fit-calibration.md)
 
 HGCM divides the supplied profile $P$ by its maximum.
 

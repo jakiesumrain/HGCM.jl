@@ -20,7 +20,7 @@ shape in `(rows, columns)` order and the center as a one-based `(x, y)` pair.
 
 Prepare a `FlashFit` from isolated flashes for the default HGCM overlap method.
 Choose the threshold, group areas, and minimum amplitude for the detector.
-[Profile calibration and fitting](joint-flash-profile-fitting.md)
+[Estimate a profile calibration from measured frames](flash-fit-calibration.md)
 
 ```julia
 using HGCM, PBASEX

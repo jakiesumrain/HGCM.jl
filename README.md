@@ -123,8 +123,10 @@ Fitted peaks require a full fit window inside the detector. Match the
 profile and fit options to the detector before using fitted counts in a
 quantitative spectrum.
 
-See [joint flash-profile fitting](docs/joint-flash-profile-fitting.md) for the
-fit equations, search procedure, and calibration requirements.
+See [estimate a calibration from measured frames](docs/flash-fit-calibration.md)
+to build the profile and choose the fit cutoffs. See [joint flash-profile
+fitting](docs/joint-flash-profile-fitting.md) for the fit equations and search
+procedure.
 
 ## Develop
 
