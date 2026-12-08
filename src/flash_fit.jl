@@ -14,7 +14,8 @@ struct FlashKernel
 end
 
 """
-    FlashFit(profile; min_amplitude, min_separation=1.5, passes=3, saturation=Inf)
+    FlashFit(profile; min_amplitude, min_separation=1.5, passes=3,
+             saturation=Inf, subpixels=4)
 
 Prepare an odd-sized, nonnegative single-flash profile indexed as `profile[x, y]`,
 with its origin at the middle pixel. The fit normalizes it to unit peak.
@@ -23,8 +24,10 @@ with its origin at the middle pixel. The fit normalizes it to unit peak.
 The fit keeps at most one center per nearest detector pixel.
 `passes` bounds the rounds of finding residual peaks and refitting their
 neighbors. Pixels at or above `saturation` in the supplied image are masked.
+`subpixels` sets the number of grid subdivisions per pixel on each axis.
+The fit prepares `subpixels^2` shifted kernels.
 """
-struct FlashFit
+struct FlashFit{N}
     kernels::Matrix{FlashKernel}
     min_amplitude::Float64
     min_separation::Float64
@@ -32,7 +35,8 @@ struct FlashFit
     saturation::Float64
 
     function FlashFit(profile::AbstractMatrix{<:Real}; min_amplitude,
-                      min_separation=1.5, passes::Integer=3, saturation=Inf)
+                      min_separation=1.5, passes::Integer=3, saturation=Inf,
+                      subpixels::Integer=4)
         Base.require_one_based_indexing(profile)
         all(n -> n >= 3 && isodd(n), size(profile)) ||
             throw(ArgumentError("profile dimensions must be odd and at least three"))
@@ -46,9 +50,12 @@ struct FlashFit
             throw(ArgumentError("min_separation must be finite and positive"))
         passes >= 1 || throw(ArgumentError("passes must be positive"))
         saturation > 0 || throw(ArgumentError("saturation must be positive"))
+        subpixels >= 1 || throw(ArgumentError("subpixels must be positive"))
+        n = Int(subpixels)
+        offsets = -(n ÷ 2):(n - 1 - n ÷ 2)
         template = Matrix{Float64}(profile ./ peak)
-        kernels = [FlashKernel(shifted_profile(template, dx / 4, dy / 4)) for dx in -2:1, dy in -2:1]
-        return new(kernels, min_amplitude, min_separation, passes, saturation)
+        kernels = [FlashKernel(shifted_profile(template, dx / n, dy / n)) for dx in offsets, dy in offsets]
+        return new{n}(kernels, min_amplitude, min_separation, passes, saturation)
     end
 end
 
@@ -90,14 +97,15 @@ function fit_image_buffer!(buffer, width, height)
     return reshape(view(buffer, 1:n), width, height)
 end
 
-@inline anchor(q) = fld(q + 2, 4)
-@inline phase(q) = mod(q + 2, 4) + 1
+@inline grid_size(::FlashFit{N}) where {N} = N
+@inline anchor(q, ::FlashFit{N}) where {N} = fld(q + N ÷ 2, N)
+@inline phase(q, ::FlashFit{N}) where {N} = mod(q + N ÷ 2, N) + 1
 
 @inline function fit_flash_at(residual, fit, qx, qy)
-    phase_kernel = fit.kernels[phase(qx), phase(qy)]
+    phase_kernel = fit.kernels[phase(qx, fit), phase(qy, fit)]
     kernel = phase_kernel.pixels
     w, h = size(kernel)
-    left, top = anchor(qx) - w ÷ 2 - 1, anchor(qy) - h ÷ 2 - 1
+    left, top = anchor(qx, fit) - w ÷ 2 - 1, anchor(qy, fit) - h ÷ 2 - 1
     0 <= left <= size(residual, 1) - w && 0 <= top <= size(residual, 2) - h ||
         return 0.0, 0.0
     data = product = 0.0
@@ -141,9 +149,9 @@ end
 end
 
 function update_residual!(residual, fit, peak, sign)
-    kernel = fit.kernels[phase(peak.qx), phase(peak.qy)].pixels
-    left = anchor(peak.qx) - size(kernel, 1) ÷ 2 - 1
-    top = anchor(peak.qy) - size(kernel, 2) ÷ 2 - 1
+    kernel = fit.kernels[phase(peak.qx, fit), phase(peak.qy, fit)].pixels
+    left = anchor(peak.qx, fit) - size(kernel, 1) ÷ 2 - 1
+    top = anchor(peak.qy, fit) - size(kernel, 2) ÷ 2 - 1
     amplitude = sign * peak.amplitude
     @inbounds for j in axes(kernel, 2), i in axes(kernel, 1)
         residual[left + i, top + j] += amplitude * kernel[i, j]
@@ -152,9 +160,9 @@ function update_residual!(residual, fit, peak, sign)
 end
 
 function is_separated(owners, peaks, fit, qx, qy)
-    x, y = anchor(qx), anchor(qy)
+    x, y = anchor(qx, fit), anchor(qy, fit)
     reach = ceil(Int, min(fit.min_separation, max(size(owners)...))) + 1
-    separation2 = (4 * fit.min_separation)^2
+    separation2 = (grid_size(fit) * fit.min_separation)^2
     # The owner grid stores one center per anchor pixel.
     owners[x, y] == 0 || return false
     @inbounds for j in max(1, y-reach):min(y+reach, size(owners, 2)),
@@ -173,7 +181,8 @@ function refine_flash(residual, owners, peaks, fit, qx, qy)
         amplitude = gain = 0.0
     end
     best = FittedFlash(qx, qy, amplitude)
-    for step in (2, 1)
+    step = grid_size(fit) ÷ 2
+    while step > 0
         cx, cy = best.qx, best.qy
         for (dx, dy) in ((-step, 0), (step, 0), (0, -step), (0, step))
             x, y = cx + dx, cy + dy
@@ -183,6 +192,7 @@ function refine_flash(residual, owners, peaks, fit, qx, qy)
                 gain = trial_gain
             end
         end
+        step ÷= 2
     end
     return best
 end
@@ -191,12 +201,12 @@ function refit_flashes!(residual, owners, peaks, fit)
     for i in eachindex(peaks)
         peak = peaks[i]
         iszero(peak.amplitude) && continue
-        owners[anchor(peak.qx), anchor(peak.qy)] = 0
+        owners[anchor(peak.qx, fit), anchor(peak.qy, fit)] = 0
         update_residual!(residual, fit, peak, 1)
         refined = refine_flash(residual, owners, peaks, fit, peak.qx, peak.qy)
         peaks[i] = refined
         if refined.amplitude > 0
-            owners[anchor(refined.qx), anchor(refined.qy)] = i
+            owners[anchor(refined.qx, fit), anchor(refined.qy, fit)] = i
             update_residual!(residual, fit, refined, -1)
         end
     end
@@ -221,6 +231,7 @@ function fit_component!(detections, scratch, image, queue, fit, background)
     owners = fit_image_buffer!(scratch.owners, width, height)
     fill!(owners, 0)
     peaks, seeds = empty!(scratch.peaks), scratch.seeds
+    n = grid_size(fit)
     for y in ylo:yhi, x in xlo:xhi
         value = image[x, y]
         residual[x-xlo+1, y-ylo+1] = value >= fit.saturation ? NaN : Float64(value) - background
@@ -234,16 +245,16 @@ function fit_component!(detections, scratch, image, queue, fit, background)
             value = residual[x, y]
             axis_peak(residual[x-1, y], value, residual[x+1, y]) || continue
             axis_peak(residual[x, y-1], value, residual[x, y+1]) || continue
-            _, gain = fit_flash_at(residual, fit, 4x, 4y)
+            _, gain = fit_flash_at(residual, fit, n*x, n*y)
             gain > 0 && push!(seeds, (-gain, y, x))
         end
         isempty(seeds) && break
         sort!(seeds)
         for (_, y, x) in seeds
-            peak = refine_flash(residual, owners, peaks, fit, 4x, 4y)
+            peak = refine_flash(residual, owners, peaks, fit, n*x, n*y)
             peak.amplitude > 0 || continue
             push!(peaks, peak)
-            owners[anchor(peak.qx), anchor(peak.qy)] = length(peaks)
+            owners[anchor(peak.qx, fit), anchor(peak.qy, fit)] = length(peaks)
             update_residual!(residual, fit, peak, -1)
         end
         refit_flashes!(residual, owners, peaks, fit)
@@ -251,7 +262,7 @@ function fit_component!(detections, scratch, image, queue, fit, background)
     refit_flashes!(residual, owners, peaks, fit)
     for peak in peaks
         peak.amplitude > 0 || continue
-        push!(detections, Detection(xlo-1 + peak.qx/4, ylo-1 + peak.qy/4,
+        push!(detections, Detection(xlo-1 + peak.qx/n, ylo-1 + peak.qy/n,
                                     peak.amplitude, :profile, length(queue)))
     end
     return nothing

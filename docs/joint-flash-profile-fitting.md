@@ -39,7 +39,7 @@ See `append_traced!` in [the centroiding code](../src/HGCM.jl).
 
 ## Prepare the flash profile
 
-Use `FlashFit(profile; min_amplitude, min_separation=1.5, passes=3, saturation=Inf)`.
+Use `FlashFit(profile; min_amplitude, min_separation=1.5, passes=3, saturation=Inf, subpixels=4)`.
 Supply an odd-sized, finite, nonnegative matrix in `profile[x, y]` order.
 Each dimension must contain at least three pixels. Put the reference center on the middle pixel.
 HGCM requires at least one positive profile value.
@@ -58,20 +58,22 @@ $$
 The amplitude multiplies this unit-peak profile. Consequently the amplitude has the intensity units of the frame.
 It estimates the peak of the normalized profile before interpolation. An interpolated kernel can have a sampled maximum below one.
 
-### Sample the profile at quarter-pixel positions
+### Choose the subpixel grid
 
-The implementation stores each position as integer quarter pixels.
-For one coordinate $q$, define the integer anchor $a$, the phase index $h$, and the offset $\delta$.
+Let $N$ be `subpixels`, the number of subdivisions per detector pixel on each axis.
+The implementation stores a position as an integer $q$ in units of $1/N$ pixel.
+Set $s=\lfloor N/2\rfloor$. Define the integer anchor $a$, the phase index $h$, and the offset $\delta$.
 
 $$
-a(q)=\left\lfloor\frac{q+2}{4}\right\rfloor,\qquad
-h(q)=1+\operatorname{mod}(q+2,4),\qquad
-\delta(q)=\frac{q}{4}-a(q)=\frac{h(q)-3}{4}.
+a(q)=\left\lfloor\frac{q+s}{N}\right\rfloor,\qquad
+h(q)=1+\operatorname{mod}(q+s,N),\qquad
+\delta(q)=\frac{q}{N}-a(q)=\frac{h(q)-1-s}{N}.
 $$
 
-Each axis has four offsets $\{-\tfrac12,-\tfrac14,0,\tfrac14\}$.
-For example, $q=171$ represents $42.75$ pixels. Its anchor is $43$ and its offset is $-0.25$ pixels.
-HGCM precomputes the sixteen pairs of offsets when it constructs `FlashFit`.
+Each axis has $N$ offsets. HGCM precomputes $N^2$ pairs of offsets when it constructs `FlashFit`.
+With the default $N=4$, the offsets are $\{-\tfrac12,-\tfrac14,0,\tfrac14\}$.
+On this grid, $q=171$ represents $42.75$ pixels. Its anchor is $43$ and its offset is $-0.25$ pixels.
+With $N=8$, HGCM prepares 64 kernels at eighth-pixel spacing.
 
 For an offset $(\delta_x,\delta_y)$ and integer displacement $(d_x,d_y)$ from the anchor, sample $T$ at
 
@@ -178,7 +180,7 @@ The implementation requires $V>\operatorname{eps}(\texttt{Float64})$.
 A constant kernel over the usable pixels gives $V=0$. In that case the local background can absorb the entire kernel.
 HGCM accepts a trial only when $a^{\star}\ge \texttt{min\_amplitude}$. The minimum amplitude is strictly positive.
 
-For a window with all pixels usable, HGCM stores $S_k$ and $V$ for each of the sixteen kernel phases.
+For a window with all pixels usable, HGCM stores $S_k$ and $V$ for each of the $N^2$ kernel phases.
 Each trial then accumulates only $S_z$ and $S_{kz}$ in the original pixel order.
 If the sum of residual values is nonfinite, HGCM recomputes the sums using the finite pixels.
 
@@ -238,8 +240,11 @@ Earlier accepted flashes can reduce the gain of a later seed.
 
 ### Refine a position
 
-HGCM evaluates the seed position first. It then evaluates axial offsets at two step sizes.
+HGCM evaluates the seed position first. It then evaluates axial offsets with
+step size $s_0=\lfloor N/2\rfloor$ in grid units. It reduces the step to
+$s_{i+1}=\lfloor s_i/2\rfloor$ after each round and stops when the step reaches zero.
 For each step, it keeps the position with the highest valid gain.
+The default grid uses the following offsets.
 
 | Step | Trial offsets from the position at the start of that step |
 | --- | --- |
@@ -255,10 +260,10 @@ The fitted center must also meet two separation requirements.
 1. Its integer anchor must be empty.
 2. Its distance from every other accepted center must be at least `min_separation`.
 
-For positions stored in quarter pixels, HGCM checks the second condition with squared distances.
+HGCM checks the second condition with squared distances in grid units.
 
 $$
-(q_x-q_{x,j})^2+(q_y-q_{y,j})^2\ \ge\ (4\,\texttt{min\_separation})^2.
+(q_x-q_{x,j})^2+(q_y-q_{y,j})^2\ \ge\ (N\,\texttt{min\_separation})^2.
 $$
 
 HGCM uses an integer grid that stores the accepted flash at each occupied anchor.
@@ -355,12 +360,12 @@ Each pass searches for seeds, inserts accepted flashes, and refits the accepted 
 `passes` sets the maximum number of passes. An empty seed list ends the search early.
 HGCM then performs one final refit. Only flashes with positive fitted amplitudes produce detections.
 
-HGCM converts the local quarter-pixel coordinates to one-based frame coordinates.
+HGCM converts the local grid coordinates to one-based frame coordinates.
 For a residual box that starts at $(x_{\min},y_{\min})$, the reported center is
 
 $$
 (x_{\mathrm{frame}},y_{\mathrm{frame}})
-=\left(x_{\min}-1+\frac{q_x}{4},\ y_{\min}-1+\frac{q_y}{4}\right).
+=\left(x_{\min}-1+\frac{q_x}{N},\ y_{\min}-1+\frac{q_y}{N}\right).
 $$
 
 Each detection uses `method=:profile`. Its `weight` is the fitted amplitude. Its `area` is $n_G$, the original group area.
@@ -382,6 +387,7 @@ Measure recall, false detections, count bias, and position error by separation a
 | `min_amplitude` | Rejects trials with fitted amplitude below the cutoff. Applies after the local background fit. |
 | `min_separation` | Sets the minimum center distance within a group. Default is 1.5 pixels. The anchor rule applies separately. |
 | `passes` | Sets the maximum number of seed-search rounds. Default is 3. Each round can reveal residual peaks after subtraction. |
+| `subpixels` | Sets the positive integer number of grid subdivisions per pixel along each axis. Default is 4. Kernel storage grows as $N^2$. |
 | `saturation` | Masks pixels at or above the supplied value during profile fitting. Default is `Inf`. Group labeling still uses the supplied image. |
 | `overlap_area` | Selects which groups enter the profile fitter. `merge_radius` applies to gradient candidates. |
 

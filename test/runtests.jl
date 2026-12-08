@@ -37,6 +37,7 @@ using HGCM
 
     @test_throws ArgumentError FlashFit(zeros(3, 3); min_amplitude=10)
     @test_throws ArgumentError FlashFit(ones(4, 3); min_amplitude=10)
+    @test_throws ArgumentError FlashFit(profile; min_amplitude=10, subpixels=0)
     @test_throws ArgumentError Settings(threshold=15, overlap_area=10, overlap_method=:invalid)
     @test_throws ArgumentError Settings(threshold=15, overlap_area=10, overlap_method=:gradient, flash_fit=fit)
 
@@ -62,12 +63,38 @@ using HGCM
     end
 end
 
+@testset "Configurable flash-fit subpixel grid" begin
+    profile = [exp(-(x^2 + y^2) / 2) for x in -3:3, y in -3:3]
+    shifted = HGCM.shifted_profile(profile, 3/8, 0.0)
+    image = fill(60.0, 27, 27)
+    image[9:17, 10:18] .+= 140 .* shifted
+    ws = Workspace()
+    output = Detection[]
+    for n in (1, 3, 4, 8)
+        fit = FlashFit(profile; min_amplitude=35, subpixels=n)
+        @test size(fit.kernels) == (n, n)
+        for q in 13n-n:13n+n
+            @test q - n*HGCM.anchor(q, fit) == HGCM.phase(q, fit) - 1 - n ÷ 2
+        end
+        settings = Settings(threshold=15, min_area=2, overlap_area=10, flash_fit=fit)
+        hit = only(centroid!(output, ws, image, settings; background=60))
+        @test hit.method === :profile
+        @test hit.x*n ≈ round(hit.x*n)
+        @test hit.y*n ≈ round(hit.y*n)
+        @test abs(hit.x - 13.375) <= 1/n
+        if n == 8
+            @test hit.x == 13.375
+            @test hit.y == 14.0
+        end
+    end
+end
+
 @testset "Flash scores with and without masked pixels" begin
     profile = [exp(-(x^2 + 1.4y^2) / 2) for x in -2:2, y in -3:3]
     fit = FlashFit(profile; min_amplitude=30)
     for qy in 39:42, qx in 43:46
-        kernel = fit.kernels[HGCM.phase(qx), HGCM.phase(qy)].pixels
-        x, y = HGCM.anchor(qx), HGCM.anchor(qy)
+        kernel = fit.kernels[HGCM.phase(qx, fit), HGCM.phase(qy, fit)].pixels
+        x, y = HGCM.anchor(qx, fit), HGCM.anchor(qy, fit)
         half_width, half_height = size(kernel) .÷ 2
         residual = fill(10.0, 22, 22)
         window = view(residual, x-half_width:x+half_width, y-half_height:y+half_height)

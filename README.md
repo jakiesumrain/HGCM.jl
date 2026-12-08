@@ -114,7 +114,9 @@ units. Calibrate it on known overlaps and backgrounds. The values in the
 example are starting points. For each eligible group, HGCM fits shifted
 copies of the profile to residual peaks and refits their positions and
 amplitudes together through repeated updates. It estimates a local constant
-background in each fit window. Positions use a quarter-pixel grid.
+background in each fit window. `subpixels=4` gives the default quarter-pixel
+grid. Use `subpixels=8` for eighth-pixel steps. Check the fit on known overlaps
+when you change the grid.
 
 Groups smaller than `overlap_area` use intensity moments. A fitted group
 can yield zero or more detections. Use `FlashFit(...; saturation=level)`

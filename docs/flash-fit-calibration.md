@@ -92,6 +92,8 @@ If you know the detector's saturation level, set `saturation` to that value.
 Use the units of the image you pass to HGCM.
 To select `passes`, check whether more rounds improve recovery of known overlaps
 and record their effect on runtime. The default is three rounds.
+The default `subpixels=4` gives quarter-pixel steps. Use known overlaps to check
+centroid error, count bias, and runtime if you change the grid.
 
 ## Worked estimate on `187p75_ele`
 
