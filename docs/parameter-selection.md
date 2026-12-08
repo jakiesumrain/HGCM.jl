@@ -22,7 +22,7 @@ spot sizes. Keep the same frames and preprocessing when comparing settings.
 
 ## Tune gradient splitting
 
-Set `overlap_method=:gradient` for this sweep. For the default profile fitter,
+Set `overlap_method=:gradient` for this sweep. For profile fitting,
 see [joint flash-profile fitting](joint-flash-profile-fitting.md).
 
 `overlap_area` is the minimum number of connected, above-threshold pixels
