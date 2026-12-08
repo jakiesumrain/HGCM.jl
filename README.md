@@ -34,6 +34,25 @@ Use `clipped_background!(workspace, frame)` to estimate a scalar background for
 a `UInt16` frame and pass it as `background` to `centroid!`. For a per-pixel dark
 map, subtract it in floating point before centroiding with `background=0`.
 
+## Consume detections as they are finalized
+
+Use `foreach_detection!` to pass each detection directly to a histogram,
+spectrum accumulator, or another consumer.
+
+```julia
+workspace = Workspace()
+total_weight = Ref(0.0)
+foreach_detection!(workspace, frame, settings) do hit
+    total_weight[] += hit.weight
+end
+```
+
+Callbacks run serially in the same order as `centroid!`, also with
+`labeling=:tiled`. HGCM joins connected components across strip boundaries
+before emitting detections. A component's gradient detections are emitted
+after peak merging. Keep the frame and workspace untouched during the
+callback, and use a separate workspace for each concurrent frame.
+
 ## Centroiding options
 
 | `Settings` keyword | Meaning |

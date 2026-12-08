@@ -1,6 +1,6 @@
 module HGCM
 
-export Settings, Workspace, Detection, centroid!, clipped_background!
+export Settings, Workspace, Detection, centroid!, foreach_detection!, clipped_background!
 
 """Spot selection and overlap settings. Threshold is in background-subtracted ADU."""
 struct Settings
@@ -162,10 +162,53 @@ Detect spots in one 2D frame indexed as `image[x, y]`. Replace the contents of
 """
 function centroid!(detections::Vector{Detection}, workspace::Workspace,
                    image::AbstractMatrix{<:Real}, settings::Settings; background::Real=0)
+    validate_centroid_input(image, background)
+    empty!(detections)
+    centroid_frame!(detections, workspace, image, settings, background)
+    return detections
+end
+
+struct DetectionCallback{F}
+    emit::F
+end
+
+@inline function Base.push!(sink::DetectionCallback, detection::Detection)
+    sink.emit(detection)
+    return sink
+end
+
+@inline function Base.append!(sink::DetectionCallback, detections::Vector{Detection})
+    for detection in detections
+        push!(sink, detection)
+    end
+    return sink
+end
+
+"""
+    foreach_detection!(emit, workspace, image, settings; background=0)
+
+Call `emit(detection)` once per finalized detection in the same order as
+`centroid!`. Calls are synchronous and serial, including with tiled labeling.
+Gradient detections are emitted after candidate merging for their component.
+Callback return values are ignored. This function returns `nothing`.
+
+Pass the image and background in the same units as for `centroid!`. Keep the
+image and workspace available to this call until all callbacks finish.
+"""
+function foreach_detection!(emit, workspace::Workspace, image::AbstractMatrix{<:Real},
+                            settings::Settings; background::Real=0)
+    validate_centroid_input(image, background)
+    return centroid_frame!(DetectionCallback(emit), workspace, image, settings, background)
+end
+
+function validate_centroid_input(image, background)
     Base.require_one_based_indexing(image)
     isfinite(background) || throw(ArgumentError("background must be finite"))
-    empty!(detections)
-    isempty(image) && return detections
+    return nothing
+end
+
+function centroid_frame!(detections, workspace, image, settings, background)
+    isempty(image) && return nothing
     labels = workspace.labels
     cut = settings.threshold + background
     if labels === nothing || promote_type(Float64, typeof(background)) !== Float64
@@ -173,7 +216,7 @@ function centroid!(detections::Vector{Detection}, workspace::Workspace,
     else
         runs_centroid!(detections, workspace, labels, image, settings, cut, background)
     end
-    return detections
+    return nothing
 end
 
 function reset_visited!(workspace, dimensions)
