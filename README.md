@@ -119,6 +119,9 @@ Fitted peaks require a full fit window inside the detector. Match the
 profile and fit options to the detector before using fitted counts in a
 quantitative spectrum.
 
+See [joint flash-profile fitting](docs/joint-flash-profile-fitting.md) for the
+fit equations, search procedure, and calibration requirements.
+
 ## Develop
 
 Run the synthetic tests with `julia --project=. -e "using Pkg; Pkg.test()"`.
