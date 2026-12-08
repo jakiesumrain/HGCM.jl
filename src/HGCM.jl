@@ -67,11 +67,14 @@ mutable struct Workspace
     histogram::Vector{Int}
     labels::Union{Nothing,LabelWorkspace}
     candidate_grid::CandidateGrid
+    flash_fit_workspace::FlashFitWorkspace
 end
 
 Workspace(visited, queue, candidates, histogram) = Workspace(visited, queue, candidates, histogram, nothing)
 Workspace(visited, queue, candidates, histogram, labels) =
     Workspace(visited, queue, candidates, histogram, labels, CandidateGrid())
+Workspace(visited, queue, candidates, histogram, labels, candidate_grid) =
+    Workspace(visited, queue, candidates, histogram, labels, candidate_grid, FlashFitWorkspace())
 
 function Workspace(; labeling::Symbol=:runs, tiles::Integer=Threads.nthreads())
     labeling in (:runs, :tiled, :stock) || throw(ArgumentError("labeling must be :runs, :tiled, or :stock"))
@@ -264,7 +267,8 @@ function append_traced!(detections, workspace, image, settings, background, weig
     area = length(queue)
     if area >= settings.overlap_area
         if settings.overlap_method === :profile
-            fit_component!(detections, image, queue, settings.flash_fit::FlashFit, background)
+            fit_component!(detections, workspace.flash_fit_workspace, image, queue,
+                           settings.flash_fit::FlashFit, background)
             return nothing
         end
         width, height = size(image)

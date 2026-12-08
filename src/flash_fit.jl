@@ -1,3 +1,18 @@
+struct FlashKernel
+    pixels::Matrix{Float64}
+    total::Float64
+    variance::Float64
+
+    function FlashKernel(pixels)
+        total = squares = 0.0
+        for k in pixels
+            total += k
+            squares += k*k
+        end
+        return new(pixels, total, squares - total*total/length(pixels))
+    end
+end
+
 """
     FlashFit(profile; min_amplitude, min_separation=1.5, passes=3, saturation=Inf)
 
@@ -10,7 +25,7 @@ The fit keeps at most one center per nearest detector pixel.
 neighbors. Pixels at or above `saturation` in the supplied image are masked.
 """
 struct FlashFit
-    kernels::Matrix{Matrix{Float64}}
+    kernels::Matrix{FlashKernel}
     min_amplitude::Float64
     min_separation::Float64
     passes::Int
@@ -32,7 +47,7 @@ struct FlashFit
         passes >= 1 || throw(ArgumentError("passes must be positive"))
         saturation > 0 || throw(ArgumentError("saturation must be positive"))
         template = Matrix{Float64}(profile ./ peak)
-        kernels = [shifted_profile(template, dx / 4, dy / 4) for dx in -2:1, dy in -2:1]
+        kernels = [FlashKernel(shifted_profile(template, dx / 4, dy / 4)) for dx in -2:1, dy in -2:1]
         return new(kernels, min_amplitude, min_separation, passes, saturation)
     end
 end
@@ -59,15 +74,47 @@ struct FittedFlash
     amplitude::Float64
 end
 
+struct FlashFitWorkspace
+    residual::Vector{Float64}
+    owners::Vector{Int}
+    peaks::Vector{FittedFlash}
+    seeds::Vector{Tuple{Float64,Int,Int}}
+end
+
+FlashFitWorkspace() = FlashFitWorkspace(Float64[], Int[], FittedFlash[], Tuple{Float64,Int,Int}[])
+
+function fit_image_buffer!(buffer, width, height)
+    n = width * height
+    length(buffer) < n && resize!(buffer, n)
+    # The view lets the vector grow again after this component finishes.
+    return reshape(view(buffer, 1:n), width, height)
+end
+
 @inline anchor(q) = fld(q + 2, 4)
 @inline phase(q) = mod(q + 2, 4) + 1
 
 @inline function fit_flash_at(residual, fit, qx, qy)
-    kernel = fit.kernels[phase(qx), phase(qy)]
+    phase_kernel = fit.kernels[phase(qx), phase(qy)]
+    kernel = phase_kernel.pixels
     w, h = size(kernel)
     left, top = anchor(qx) - w ÷ 2 - 1, anchor(qy) - h ÷ 2 - 1
     0 <= left <= size(residual, 1) - w && 0 <= top <= size(residual, 2) - h ||
         return 0.0, 0.0
+    data = product = 0.0
+    @inbounds for j in 1:h, i in 1:w
+        z = residual[left + i, top + j]
+        data += z
+        product += kernel[i, j] * z
+    end
+    # A finite sum means every pixel was finite. Preserve the original sum
+    # order so the amplitude gate and equal-gain comparisons stay reproducible.
+    isfinite(data) || return fit_masked_flash(residual, fit, kernel, left, top)
+    return flash_score(data, product, phase_kernel.total, phase_kernel.variance,
+                       w*h, fit.min_amplitude)
+end
+
+function fit_masked_flash(residual, fit, kernel, left, top)
+    w, h = size(kernel)
     n = 0
     model = model2 = data = product = 0.0
     @inbounds for j in 1:h, i in 1:w
@@ -81,16 +128,20 @@ end
         product += k*z
     end
     n >= cld(w*h, 2) || return 0.0, 0.0
-    # Eliminate the fitted constant background from the two-parameter least squares fit.
     variance = model2 - model*model/n
+    return flash_score(data, product, model, variance, n, fit.min_amplitude)
+end
+
+@inline function flash_score(data, product, model, variance, n, min_amplitude)
+    # Eliminate the fitted constant background from the least squares fit.
     variance > eps(Float64) || return 0.0, 0.0
     amplitude = (product - model*data/n) / variance
-    amplitude >= fit.min_amplitude || return 0.0, 0.0
+    amplitude >= min_amplitude || return 0.0, 0.0
     return amplitude, amplitude*amplitude*variance
 end
 
 function update_residual!(residual, fit, peak, sign)
-    kernel = fit.kernels[phase(peak.qx), phase(peak.qy)]
+    kernel = fit.kernels[phase(peak.qx), phase(peak.qy)].pixels
     left = anchor(peak.qx) - size(kernel, 1) ÷ 2 - 1
     top = anchor(peak.qy) - size(kernel, 2) ÷ 2 - 1
     amplitude = sign * peak.amplitude
@@ -152,7 +203,7 @@ function refit_flashes!(residual, owners, peaks, fit)
     return nothing
 end
 
-function fit_component!(detections, image, queue, fit, background)
+function fit_component!(detections, scratch, image, queue, fit, background)
     points = CartesianIndices(image)
     first_point = points[first(queue)]
     xlo = xhi = first_point[1]
@@ -162,17 +213,18 @@ function fit_component!(detections, image, queue, fit, background)
         xlo, xhi = min(xlo, x), max(xhi, x)
         ylo, yhi = min(ylo, y), max(yhi, y)
     end
-    w, h = size(fit.kernels[1, 1])
+    w, h = size(fit.kernels[1, 1].pixels)
     xlo, xhi = max(1, xlo-w÷2-2), min(size(image, 1), xhi+w÷2+2)
     ylo, yhi = max(1, ylo-h÷2-2), min(size(image, 2), yhi+h÷2+2)
-    residual = Matrix{Float64}(undef, xhi-xlo+1, yhi-ylo+1)
+    width, height = xhi-xlo+1, yhi-ylo+1
+    residual = fit_image_buffer!(scratch.residual, width, height)
+    owners = fit_image_buffer!(scratch.owners, width, height)
+    fill!(owners, 0)
+    peaks, seeds = empty!(scratch.peaks), scratch.seeds
     for y in ylo:yhi, x in xlo:xhi
         value = image[x, y]
         residual[x-xlo+1, y-ylo+1] = value >= fit.saturation ? NaN : Float64(value) - background
     end
-    owners = zeros(Int, size(residual))
-    peaks = FittedFlash[]
-    seeds = Tuple{Float64,Int,Int}[]
     for _ in 1:fit.passes
         empty!(seeds)
         @inbounds for index in queue

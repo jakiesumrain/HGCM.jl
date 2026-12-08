@@ -51,6 +51,39 @@ using HGCM
     moments = Settings(threshold=15, min_area=2, overlap_area=length(image) + 1)
     @test [hit.method for hit in centroid!(output, ws, image, moments; background=60)] ==
           [:moment, :moment]
+
+    # Reuse the same fit workspace across regions of different sizes and strides.
+    growing = fill(60.0, 40, 45)
+    growing[2:39, 3:43] .= 78
+    growing[1:35, 1:27] .+= image .- 60
+    for input in (image, growing, image)
+        fresh = centroid!(Detection[], Workspace(), input, settings; background=60)
+        @test isequal(centroid!(output, ws, input, settings; background=60), fresh)
+    end
+end
+
+@testset "Flash scores with and without masked pixels" begin
+    profile = [exp(-(x^2 + 1.4y^2) / 2) for x in -2:2, y in -3:3]
+    fit = FlashFit(profile; min_amplitude=30)
+    for qy in 39:42, qx in 43:46
+        kernel = fit.kernels[HGCM.phase(qx), HGCM.phase(qy)].pixels
+        x, y = HGCM.anchor(qx), HGCM.anchor(qy)
+        half_width, half_height = size(kernel) .÷ 2
+        residual = fill(10.0, 22, 22)
+        window = view(residual, x-half_width:x+half_width, y-half_height:y+half_height)
+        window .+= 50 .* kernel
+        for masked in (false, true)
+            masked && (window[1:3] .= NaN)
+            usable = isfinite.(window)
+            valid_kernel = kernel[usable]
+            mean_kernel = sum(valid_kernel) / length(valid_kernel)
+            expected_gain = 50^2 * sum(abs2, valid_kernel .- mean_kernel)
+            amplitude, gain = HGCM.fit_flash_at(residual, fit, qx, qy)
+            @test amplitude ≈ 50
+            @test gain ≈ expected_gain
+        end
+    end
+    @test HGCM.fit_flash_at(fill(NaN, 22, 22), fit, 44, 44) == (0.0, 0.0)
 end
 
 @testset "Centroid coordinates and connected pixels" begin

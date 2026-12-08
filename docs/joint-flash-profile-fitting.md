@@ -106,6 +106,8 @@ It clips this box to the detector limits. The fit can use pixels below the thres
 Let $W$ denote the resulting rectangle. For $p\in W$, the initial residual is $R_p=I_p-B$.
 HGCM masks a pixel if its supplied value satisfies $I_p\ge \texttt{saturation}$.
 HGCM stores a masked pixel as `NaN` and excludes nonfinite residual values from least squares.
+The workspace reuses the residual, anchor grid, and candidate buffers across groups and frames.
+HGCM uses only the active rectangle of each image buffer.
 
 Let $\mathcal A$ be the set of accepted flashes in this group.
 Each flash $j$ has amplitude $a_j$ and center $\boldsymbol c_j$.
@@ -175,6 +177,10 @@ $$
 The implementation requires $V>\operatorname{eps}(\texttt{Float64})$.
 A constant kernel over the usable pixels gives $V=0$. In that case the local background can absorb the entire kernel.
 HGCM accepts a trial only when $a^{\star}\ge \texttt{min\_amplitude}$. The minimum amplitude is strictly positive.
+
+For a window with all pixels usable, HGCM stores $S_k$ and $V$ for each of the sixteen kernel phases.
+Each trial then accumulates only $S_z$ and $S_{kz}$ in the original pixel order.
+If the sum of residual values is nonfinite, HGCM recomputes the sums using the finite pixels.
 
 The fit gain is the decrease in squared error within the window relative to a constant-only fit.
 
