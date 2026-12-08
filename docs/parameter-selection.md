@@ -33,6 +33,10 @@ Compare the number of detections and inspect where added detections appear.
 For a photoelectron spectrum (PES), compare peak widths, the dip between peaks,
 and low-energy signal using the same reconstruction and normalization.
 
+For acquisition-time processing, keep the same settings and background
+correction when moving from a saved detection vector to a spectrum callback.
+See [live frame processing](live-processing.md).
+
 ## Worked example on `1105_1_ele`
 
 The acquisition used 1024 × 1024 frames. The tuning sweep held the per-pixel
