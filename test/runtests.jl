@@ -5,6 +5,7 @@ using HGCM
     profile = [exp(-(x^2 + y^2) / 2) for x in -3:3, y in -3:3]
     fit = FlashFit(profile; min_amplitude=28)
     settings = Settings(threshold=15, min_area=2, overlap_area=10, flash_fit=fit)
+    @test settings.overlap_method === :profile
     image = fill(60.0, 35, 27)
     image[10:16, 11:17] .+= 140 .* profile
     image[13:19, 11:17] .+= 105 .* profile
@@ -36,12 +37,26 @@ using HGCM
 
     @test_throws ArgumentError FlashFit(zeros(3, 3); min_amplitude=10)
     @test_throws ArgumentError FlashFit(ones(4, 3); min_amplitude=10)
+    @test_throws ArgumentError Settings(threshold=15, overlap_area=10, overlap_method=:invalid)
+    @test_throws ArgumentError Settings(threshold=15, overlap_area=10, overlap_method=:gradient, flash_fit=fit)
+
+    ws = Workspace()
+    uncalibrated = Settings(threshold=15, min_area=2, overlap_area=length(image))
+    output = copy(expected)
+    @test_throws ArgumentError centroid!(output, ws, image, uncalibrated; background=60)
+    @test output == expected
+    @test_throws ArgumentError foreach_detection!(_ -> error("Unexpected detection"),
+                                                   ws, image, uncalibrated; background=60)
+    @test isempty(centroid!(output, ws, zeros(0, 0), uncalibrated))
+    moments = Settings(threshold=15, min_area=2, overlap_area=length(image) + 1)
+    @test [hit.method for hit in centroid!(output, ws, image, moments; background=60)] ==
+          [:moment, :moment]
 end
 
 @testset "Centroid coordinates and connected pixels" begin
     ws, hits = Workspace(), Detection[]
-    settings = Settings(threshold=5, min_area=2, overlap_area=20)
     image = fill(UInt16(100), 12, 8)
+    settings = Settings(threshold=5, min_area=2, overlap_area=length(image) + 1)
     image[4, 3] = 120
     image[5, 4] = 110
     image[9, 3] = 180
@@ -93,7 +108,7 @@ end
     @test length(centroid!(hits, ws, image, moment)) == 1
     area = count(>(moment.threshold), image)
     @test only(hits).area == area
-    gradient = Settings(threshold=6, overlap_area=20)
+    gradient = Settings(threshold=6, overlap_area=20, overlap_method=:gradient)
     @test length(centroid!(hits, ws, image, gradient)) == 2
     stock = centroid!(Detection[], Workspace(labeling=:stock), image, gradient)
     @test isequal(hits, stock)
@@ -105,13 +120,13 @@ end
         @test isapprox(hit.x, x; atol=0.15)
         @test isapprox(hit.y, y; atol=0.15)
     end
-    merged = Settings(threshold=6, overlap_area=20, merge_radius=20)
+    merged = Settings(threshold=6, overlap_area=20, overlap_method=:gradient, merge_radius=20)
     merged_hit = only(centroid!(hits, ws, image, merged))
     @test merged_hit.method == :gradient
     @test merged_hit.area == area
     image = zeros(15, 12)
     image[6:7, 7] .= 10
-    plateau = Settings(threshold=1, min_area=1, overlap_area=1)
+    plateau = Settings(threshold=1, min_area=1, overlap_area=1, overlap_method=:gradient)
     @test only(centroid!(hits, ws, image, plateau)).x ≈ 6.5
     image[1:2, 1] .= [12, 8]
     stock = centroid!(Detection[], Workspace(labeling=:stock), image, plateau)
@@ -125,7 +140,7 @@ end
     image = [100 + sum(amplitude * exp(-((x - cx)^2 + (y - cy)^2) / (2 * 1.6^2))
                        for (cx, cy, amplitude) in centers) for x in 1:30, y in 1:24]
     image[2:3, 3] .= [117, 125]
-    settings = Settings(threshold=6, min_area=2, overlap_area=20)
+    settings = Settings(threshold=6, min_area=2, overlap_area=20, overlap_method=:gradient)
     expected = centroid!(Detection[], Workspace(labeling=:stock), image, settings; background=100)
     @test [hit.method for hit in expected] == [:moment, :gradient, :gradient]
 

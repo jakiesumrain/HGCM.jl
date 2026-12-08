@@ -19,7 +19,7 @@ using HGCM
 
 frame = zeros(UInt16, 7, 5)
 frame[3:5, 3] .= (12, 20, 12)
-settings = Settings(threshold=5, overlap_area=9)
+settings = Settings(threshold=5, overlap_area=length(frame) + 1)
 workspace = Workspace()
 hits = Detection[]
 centroid!(hits, workspace, frame, settings)
@@ -69,13 +69,16 @@ a direct callback into a pBASEX spectrum accumulator.
 | --- | --- |
 | `threshold` (required) | A pixel joins a spot when its intensity is strictly above background plus this value. |
 | `min_area` (default 3 pixels) | Minimum number of above-threshold pixels in a spot. Pixels connect along an edge or a corner. |
-| `overlap_area` (required) | Minimum spot area for a gradient peak search. Smaller spots and spots with no usable gradient peak yield one intensity-weighted center. Must be at least the minimum area. |
+| `overlap_area` (required) | Minimum spot area for overlap handling. Smaller retained spots yield one intensity-weighted center. Must be at least the minimum area. |
+| `overlap_method` (default `:profile`) | Fit overlapping flash profiles. Set `:gradient` to use gradient splitting. |
 | `merge_radius` (default 1.5 pixels) | Merge gradient candidates within a spot when their distance is below this radius. A radius of zero disables merging. |
-| `flash_fit` (default `nothing`) | Use a prepared `FlashFit` to resolve groups at or above `overlap_area`. |
+| `flash_fit` | Supply a prepared `FlashFit` for `:profile` whenever `overlap_area` is at most the number of pixels in the frame. |
 
-Set `overlap_area=length(frame) + 1` to disable gradient splitting. HGCM
-automatically uses a spatial grid to find nearby gradient candidates when
-needed, independent of the labeling backend.
+Set `overlap_area=length(frame) + 1` for intensity-weighted centroids only.
+To reproduce an earlier gradient run, add `overlap_method=:gradient` to its
+settings. In gradient mode, HGCM uses a spatial grid to find nearby candidates
+when needed. A group with no usable gradient peak yields one intensity-weighted
+center.
 
 See the [parameter selection guide](docs/parameter-selection.md) for a worked
 example with experimental spectra.
@@ -95,7 +98,8 @@ serial scan for non-strided matrices.
 
 ## Fit overlapping flash profiles
 
-Build an odd-sized `profile[x, y]` matrix from aligned, background-corrected
+Profile fitting is the default overlap method. Build an odd-sized
+`profile[x, y]` matrix from aligned, background-corrected
 isolated flashes. Center the profile on its middle pixel and include the
 flash tails. Use the same detector settings as in the frames to be processed.
 

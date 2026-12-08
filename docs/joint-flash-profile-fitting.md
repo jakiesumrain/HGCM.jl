@@ -21,8 +21,12 @@ Let $G$ denote a group and $n_G=|G|$ its area in pixels.
 | --- | --- |
 | $n_G < \texttt{min\_area}$ | HGCM discards the group. |
 | $\texttt{min\_area} \le n_G < \texttt{overlap\_area}$ | HGCM returns one intensity-weighted centroid. |
-| $n_G \ge \texttt{overlap\_area}$ and `flash_fit=nothing` | HGCM uses its gradient method. |
-| $n_G \ge \texttt{overlap\_area}$ and `flash_fit` contains a `FlashFit` | HGCM uses the profile fitter. The group can yield zero or more centers. |
+| $n_G \ge \texttt{overlap\_area}$ and `overlap_method=:profile` (default) | HGCM uses the supplied `FlashFit`. The group can yield zero or more centers. |
+| $n_G \ge \texttt{overlap\_area}$ and `overlap_method=:gradient` | HGCM uses its gradient method. |
+
+In profile mode, supply a `FlashFit` if `overlap_area` is at most the frame's pixel count.
+HGCM checks this requirement before it alters the output vector or calls the callback.
+Set `overlap_area=length(frame) + 1` to use intensity-weighted centroids for all retained groups.
 
 For the intensity-weighted centroid, define $w_p=I_p-B$. Then
 

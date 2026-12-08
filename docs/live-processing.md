@@ -5,8 +5,8 @@ one frame matrix per call. Use `centroid!` when you need to save the detections
 or pass the full list to another function. Use `foreach_detection!` when a
 histogram or spectrum accumulator can consume each detection as it arrives.
 
-HGCM joins connected groups across tile boundaries and merges gradient
-candidates within a group before emitting that group’s detections. Callback
+HGCM joins connected groups across tile boundaries before emitting detections.
+For an overlap group, it completes profile fitting or gradient merging first. Callback
 calls run in serial detection order. Keep the frame and workspace unchanged
 inside the callback. If the callback throws, the call stops and the consumer
 may already contain earlier detections from that frame.
@@ -18,6 +18,10 @@ detector frame. Prepare the fit once for a fixed frame shape, detector center,
 and fit settings. HGCM indexes the frame as `frame[x, y]`. PBASEX takes the
 shape in `(rows, columns)` order and the center as a one-based `(x, y)` pair.
 
+Prepare a `FlashFit` from isolated flashes for the default HGCM overlap method.
+Choose the threshold, group areas, and minimum amplitude for the detector.
+[Profile calibration and fitting](joint-flash-profile-fitting.md)
+
 ```julia
 using HGCM, PBASEX
 
@@ -27,6 +31,8 @@ fit = PrecomputedCentroidSpectrum(basis, frame_shape;
     center=detector_center, rotation=rotation, alpha=alpha, reg=reg)
 workspace = Workspace(labeling=:tiled)
 accumulator = CentroidSpectrumAccumulator(fit)
+flash_fit = FlashFit(profile; min_amplitude)
+settings = Settings(; threshold, min_area, overlap_area, flash_fit)
 ```
 
 Run the following for every frame using the same geometry and your chosen
