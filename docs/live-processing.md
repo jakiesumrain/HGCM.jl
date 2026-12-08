@@ -1,0 +1,66 @@
+# Process frames during acquisition
+
+Reuse one `Workspace` for successive frames handled by the same caller. Pass
+one frame matrix per call. Use `centroid!` when you need to save the detections
+or pass the full list to another function. Use `foreach_detection!` when a
+histogram or spectrum accumulator can consume each detection as it arrives.
+
+HGCM joins connected groups across tile boundaries and merges gradient
+candidates within a group before emitting that group’s detections. Callback
+calls run in serial detection order. Keep the frame and workspace unchanged
+inside the callback. If the callback throws, the call stops and the consumer
+may already contain earlier detections from that frame.
+
+## Accumulate a pBASEX spectrum per frame
+
+Load an unweighted quadrant basis as a `BASISData{Float64}` and use a square
+detector frame. Prepare the fit once for a fixed frame shape, detector center,
+and fit settings. HGCM indexes the frame as `frame[x, y]`. PBASEX takes the
+shape in `(rows, columns)` order and the center as a one-based `(x, y)` pair.
+
+```julia
+using HGCM, PBASEX
+
+# Supply a loaded basis, a sample frame, and the experimental calibration.
+frame_shape = (size(frame, 2), size(frame, 1))
+fit = PrecomputedCentroidSpectrum(basis, frame_shape;
+    center=detector_center, rotation=rotation, alpha=alpha, reg=reg)
+workspace = Workspace(labeling=:tiled)
+accumulator = CentroidSpectrumAccumulator(fit)
+```
+
+Run the following for every frame using the same geometry and your chosen
+HGCM `settings`. The example assumes you already subtracted the per-pixel dark
+map. For a scalar background correction, pass the offset as `background`.
+
+```julia
+PBASEX.reset!(accumulator)
+foreach_detection!(accumulator, workspace, frame, settings; background=0)
+result = PBASEX.spectrum(accumulator)
+```
+
+Each accepted detection contributes one count at its pixel.
+The result contains the energy axis `E` and intensity `IE`. Reset the
+accumulator before every frame, including after an interrupted call. Read
+the spectrum after centroiding finishes successfully.
+
+If you also need to save the detections, collect them with `centroid!` and
+call `fit(hits)` on the resulting vector. For concurrent frame calls, use a
+separate HGCM workspace and spectrum accumulator for each caller. The callers
+can share the prepared fit. See the [PBASEX usage guide](https://github.com/jakiesumrain/PBASEX-Julia/blob/c86251e438493f27f8463fe527e1d88762c8885f/docs/usage.md#pass-each-hgcm-detection-to-the-fit-as-it-is-finalized).
+
+## Measure latency across frame transitions
+
+The gradient merge grid is workspace scratch space. It clears the whole table
+after a dense group and clears only touched cells after a sparse group in a
+large table. This lets the same workspace handle a dense frame followed by
+sparse frames without a large reset cost.
+
+In a synthetic tiled benchmark with four Julia threads and eight strips, a
+65,025-detection frame was followed by 40 repeats of a 1,024-detection frame.
+The grid reset change reduced median sparse-frame centroiding time from
+206.71 ms to 6.25 ms, with identical detections and order. [Grid benchmark](https://github.com/jakiesumrain/HGCM.jl/pull/4)
+
+Include dense-to-sparse transitions when timing a representative acquisition.
+Measure decoding, background correction, centroiding, and spectrum fitting
+together when comparing processing time with the frame interval.
