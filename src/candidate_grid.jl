@@ -2,16 +2,29 @@
 # order in the candidate vector even when a merged center moves to a new cell.
 mutable struct CandidateGrid
     heads::Dict{Tuple{Int,Int},Int}
+    touched_cells::Vector{Tuple{Int,Int}}
     next::Vector{Int}
     cell_width::Int
+    peak_touched_cells::Int
 end
 
-CandidateGrid() = CandidateGrid(Dict{Tuple{Int,Int},Int}(), Int[], 0)
+CandidateGrid() = CandidateGrid(Dict{Tuple{Int,Int},Int}(), Tuple{Int,Int}[], Int[], 0, 0)
 
 const CANDIDATE_GRID_LIMIT = Float64(typemax(Int) ÷ 4)
 
 function reset_candidate_grid!(grid::CandidateGrid, radius, detector_extent)
-    empty!(grid.heads)
+    touched = length(grid.touched_cells)
+    # Retain the fast bulk clear for dense components. After a dense component,
+    # sparse resets should scale with the cells touched, even in a large table.
+    if touched >= cld(grid.peak_touched_cells, 4)
+        empty!(grid.heads)
+        grid.peak_touched_cells = max(grid.peak_touched_cells, touched)
+    else
+        for cell in grid.touched_cells
+            delete!(grid.heads, cell)
+        end
+    end
+    empty!(grid.touched_cells)
     empty!(grid.next)
     grid.cell_width = 0 < radius < min(detector_extent, CANDIDATE_GRID_LIMIT) ? ceil(Int, radius) : 0
     return nothing
@@ -53,7 +66,9 @@ function merge_candidate!(candidates, candidate, radius)
 end
 
 function insert_candidate!(grid, cell, index)
-    grid.next[index] = get(grid.heads, cell, 0)
+    head = get(grid.heads, cell, 0)
+    iszero(head) && push!(grid.touched_cells, cell)
+    grid.next[index] = head
     grid.heads[cell] = index
     return nothing
 end

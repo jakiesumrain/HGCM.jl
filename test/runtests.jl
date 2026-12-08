@@ -83,6 +83,16 @@ end
     @test isequal(centroid!(hits, Workspace(labeling=:tiled, tiles=2), image, plateau), stock)
 end
 
+@testset "UInt16 background" begin
+    ws = Workspace()
+    @test clipped_background!(ws, fill(UInt16(110), 2, 4)) == 110
+    @test clipped_background!(ws, reshape(UInt16[100, 101, 101, 102], 2, 2)) == 101
+    @test clipped_background!(ws, reshape(UInt16[100, 101, 102, 103], 2, 2)) == 101.5
+    image = fill(UInt16(109), 10, 10)
+    image[3, 4] = 65535
+    @test clipped_background!(ws, image) == 109
+end
+
 @testset "Spatial gradient candidate merging" begin
     candidate(x, y, weight=1.0) = Detection(x, y, weight, :gradient, 12)
     function compare(candidates, radius, extent=64)
@@ -106,7 +116,8 @@ end
 
     # A merge crosses a cell boundary. The next hit can only see the new cell.
     moved = [candidate(1.8, 2), candidate(3.2, 2, 10), candidate(4.4, 2)]
-    @test length(compare(moved, 1.5)) == 1
+    moved_expected = compare(moved, 1.5)
+    @test length(moved_expected) == 1
 
     # A point at exactly the radius stays separate.
     @test length(compare([candidate(1.0, 1), candidate(2.5, 1)], 1.5)) == 2
@@ -127,14 +138,22 @@ end
             @test isequal(spatial, linear)
         end
     end
-end
 
-@testset "UInt16 background" begin
-    ws = Workspace()
-    @test clipped_background!(ws, fill(UInt16(110), 2, 4)) == 110
-    @test clipped_background!(ws, reshape(UInt16[100, 101, 101, 102], 2, 2)) == 101
-    @test clipped_background!(ws, reshape(UInt16[100, 101, 102, 103], 2, 2)) == 101.5
-    image = fill(UInt16(109), 10, 10)
-    image[3, 4] = 65535
-    @test clipped_background!(ws, image) == 109
+    # Reset a populated grid even when a later hit disabled spatial lookup.
+    HGCM.reset_candidate_grid!(grid, 1.5, 1024)
+    spatial = Detection[]
+    for x in 3:3:768
+        HGCM.merge_candidate!(spatial, grid, candidate(x, 2), 1.5)
+    end
+    @test length(grid.heads) == 256
+    HGCM.merge_candidate!(spatial, grid, candidate(NaN, 2), 1.5)
+    HGCM.reset_candidate_grid!(grid, 1.5, 1024)
+    @test isempty(grid.heads)
+    empty!(spatial)
+    for hit in moved
+        HGCM.merge_candidate!(spatial, grid, hit, 1.5)
+    end
+    @test isequal(spatial, moved_expected)
+    HGCM.reset_candidate_grid!(grid, 1.5, 1024)
+    @test isempty(grid.heads)
 end
