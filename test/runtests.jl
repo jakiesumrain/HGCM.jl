@@ -42,13 +42,19 @@ using HGCM
     @test_throws ArgumentError Settings(threshold=15, overlap_area=10, overlap_method=:gradient, flash_fit=fit)
 
     ws = Workspace()
-    uncalibrated = Settings(threshold=15, min_area=2, overlap_area=length(image))
+    uncalibrated = Settings(threshold=15, min_area=2, overlap_area=length(image), overlap_method=:profile)
     output = copy(expected)
     @test_throws ArgumentError centroid!(output, ws, image, uncalibrated; background=60)
     @test output == expected
     @test_throws ArgumentError foreach_detection!(_ -> error("Unexpected detection"),
                                                    ws, image, uncalibrated; background=60)
     @test isempty(centroid!(output, ws, zeros(0, 0), uncalibrated))
+    legacy = Settings(threshold=15, min_area=2, overlap_area=10)
+    gradient = Settings(threshold=15, min_area=2, overlap_area=10, overlap_method=:gradient)
+    @test legacy.overlap_method === :gradient
+    @test centroid!(Detection[], ws, image, legacy; background=60) ==
+          centroid!(Detection[], ws, image, gradient; background=60)
+    @test isempty(centroid!(output, ws, fill(60.0, size(image)), legacy; background=60))
     moments = Settings(threshold=15, min_area=2, overlap_area=length(image) + 1)
     @test [hit.method for hit in centroid!(output, ws, image, moments; background=60)] ==
           [:moment, :moment]
@@ -86,6 +92,70 @@ end
             @test hit.x == 13.375
             @test hit.y == 14.0
         end
+    end
+end
+
+@testset "Refine before applying the flash amplitude cutoff" begin
+    profile = [exp(-(x^2 + y^2) / (2 * 1.3^2)) for x in -4:4, y in -4:4]
+    shifted = HGCM.shifted_profile(profile, -0.5, -0.5)
+    workspace = Workspace()
+    for subpixels in (2, 4)
+        flash_fit = FlashFit(profile; min_amplitude=50, subpixels)
+        settings = Settings(; threshold=12, min_area=2, overlap_area=8, flash_fit)
+        image = fill(60.0, 33, 33)
+        image[12:22, 12:22] .+= 55 .* shifted
+        amplitude, _ = HGCM.fit_flash_at(image .- 60, flash_fit, 16subpixels, 16subpixels)
+        @test 0 < amplitude < flash_fit.min_amplitude
+        hit = only(centroid!(Detection[], workspace, image, settings; background=60))
+        @test (hit.x, hit.y) == (16.5, 16.5)
+        @test hit.weight ≈ 55
+        image[12:22, 12:22] .-= 10 .* shifted
+        @test isempty(centroid!(Detection[], workspace, image, settings; background=60))
+    end
+
+    # A half-pixel shift on both axes can leave a second peak in the residual
+    # when refinement tests only one axis at a time.
+    image = [60 + 140exp(-((x-16.5)^2 + (y-16.5)^2) / (2 * 1.3^2))
+             for x in 1:33, y in 1:33]
+    flash_fit = FlashFit(profile; min_amplitude=22, subpixels=2)
+    settings = Settings(; threshold=12, min_area=2, overlap_area=8, flash_fit)
+    hit = only(centroid!(Detection[], workspace, image, settings; background=60))
+    @test (hit.x, hit.y) == (16.5, 16.5)
+end
+
+@testset "Saturated and edge flash fitting" begin
+    sigma = 1.3
+    profile = [exp(-(x^2 + y^2) / (2sigma^2)) for x in -4:4, y in -4:4]
+    workspace = Workspace()
+    frame(x0, y0) = [60 + 180 * HGCM.profile_pixel(profile, x-x0+5, y-y0+5)
+                     for x in 1:33, y in 1:33]
+    for saturation in (180.0, 130.0, 100.0, 80.0)
+        flash_fit = FlashFit(profile; min_amplitude=22, saturation)
+        settings = Settings(; threshold=12, min_area=2, overlap_area=8, flash_fit)
+        image = min.(frame(17, 17), saturation)
+        @test image[17, 17] == saturation
+        @test count(==(saturation), image) >= 5
+        hit = only(centroid!(Detection[], workspace, image, settings; background=60))
+        @test (hit.x, hit.y) == (17.0, 17.0)
+        @test hit.weight ≈ 180
+        @test isempty(centroid!(Detection[], workspace, fill(saturation, 11, 11), settings;
+                                background=60))
+    end
+
+    flash_fit = FlashFit(profile; min_amplitude=22)
+    settings = Settings(; threshold=12, min_area=2, overlap_area=8, flash_fit)
+    for (x, y) in ((1, 1), (1, 17), (3, 17), (17, 33), (33, 33))
+        image = frame(x, y)
+        hits = centroid!(Detection[], workspace, image, settings; background=60)
+        hit = only(hits)
+        @test (hit.x, hit.y) == (Float64(x), Float64(y))
+        @test hit.weight ≈ 180
+        @test hit.method === :profile
+        streamed = Detection[]
+        foreach_detection!(workspace, image, settings; background=60) do hit
+            push!(streamed, hit)
+        end
+        @test streamed == hits
     end
 end
 

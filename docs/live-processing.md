@@ -18,7 +18,7 @@ detector frame. Prepare the fit once for a fixed frame shape, detector center,
 and fit settings. HGCM indexes the frame as `frame[x, y]`. PBASEX takes the
 shape in `(rows, columns)` order and the center as a one-based `(x, y)` pair.
 
-Prepare a `FlashFit` from isolated flashes for the default HGCM overlap method.
+Prepare a `FlashFit` from isolated flashes to select profile fitting.
 Choose the threshold, group areas, and minimum amplitude for the detector.
 [Estimate a profile calibration from measured frames](flash-fit-calibration.md)
 

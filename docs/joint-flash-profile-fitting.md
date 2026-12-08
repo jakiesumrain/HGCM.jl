@@ -21,10 +21,11 @@ Let $G$ denote a group and $n_G=|G|$ its area in pixels.
 | --- | --- |
 | $n_G < \texttt{min\_area}$ | HGCM discards the group. |
 | $\texttt{min\_area} \le n_G < \texttt{overlap\_area}$ | HGCM returns one intensity-weighted centroid. |
-| $n_G \ge \texttt{overlap\_area}$ and `overlap_method=:profile` (default) | HGCM uses the supplied `FlashFit`. The group can yield zero or more centers. |
+| $n_G \ge \texttt{overlap\_area}$ and `overlap_method=:profile` | HGCM uses the supplied `FlashFit`. The group can yield zero or more centers. |
 | $n_G \ge \texttt{overlap\_area}$ and `overlap_method=:gradient` | HGCM uses its gradient method. |
 
-In profile mode, supply a `FlashFit` if `overlap_area` is at most the frame's pixel count.
+Supplying a `FlashFit` selects profile fitting by default. Gradient splitting is the default otherwise.
+If you explicitly select `:profile`, supply a `FlashFit` when `overlap_area` is at most the frame's pixel count.
 HGCM checks this requirement before it alters the output vector or calls the callback.
 Set `overlap_area=length(frame) + 1` to use intensity-weighted centroids for all retained groups.
 
@@ -125,8 +126,8 @@ The residual includes the effect of every accepted flash in this group whose ker
 
 ## Derive the fit for one trial position
 
-A trial position fixes the shifted kernel and the window. HGCM requires the full window to fit inside $W$.
-Let $\Omega$ be the finite pixels in the window. The fit requires at least half of the window pixels, rounded up.
+A trial position fixes the shifted kernel and the window. HGCM clips the window to $W$.
+Let $\Omega$ be the finite pixels in the clipped window. If the window is clipped or masked, the fit requires at least three usable pixels and at least half of the clipped window, rounded up.
 Use $z_p=R_p$ for each residual value and $k_p=K(p)$ for the trial kernel value.
 
 HGCM fits an amplitude $a$ and a local constant background $b$ by unweighted least squares.
@@ -178,11 +179,12 @@ $$
 
 The implementation requires $V>\operatorname{eps}(\texttt{Float64})$.
 A constant kernel over the usable pixels gives $V=0$. In that case the local background can absorb the entire kernel.
-HGCM accepts a trial only when $a^{\star}\ge \texttt{min\_amplitude}$. The minimum amplitude is strictly positive.
+HGCM uses positive amplitude estimates to search for the best center.
+After the search, it accepts that center only when $a^{\star}\ge \texttt{min\_amplitude}$.
 
 For a window with all pixels usable, HGCM stores $S_k$ and $V$ for each of the $N^2$ kernel phases.
 Each trial then accumulates only $S_z$ and $S_{kz}$ in the original pixel order.
-If the sum of residual values is nonfinite, HGCM recomputes the sums using the finite pixels.
+For clipped windows or nonfinite residual values, HGCM computes all four sums on the usable pixels.
 
 The fit gain is the decrease in squared error within the window relative to a constant-only fit.
 
@@ -194,7 +196,7 @@ g&=J_0-J(a^{\star},b^{\star}(a^{\star}))\\
 \end{aligned}
 $$
 
-The amplitude gate rejects a negative correlation even though $C^2/V$ is positive.
+HGCM rejects a negative correlation even though $C^2/V$ is positive.
 Gain has units of intensity squared. The program accumulates the sums in `fit_flash_at`. [Julia implementation](../src/flash_fit.jl)
 
 For a positive fit, the amplitude cutoff is equivalent to the local gain cutoff
@@ -222,7 +224,7 @@ Suppose the usable values are $k=(0,1,0,1)$ and $z=(10,50,10,50)$.
 Then $\bar k=0.5$, $\bar z=30$, $V=1$, and $C=40$.
 The fitted amplitude is $40$ and the fitted background is $10$. The fit gain is $1600$.
 
-An amplitude cutoff of $35$ accepts this trial. An amplitude cutoff of $50$ rejects it.
+If this is the best position after the search, an amplitude cutoff of $35$ accepts it and a cutoff of $50$ rejects it.
 Adding a uniform offset to all four data values changes $b^{\star}$ by the same offset. It leaves $a^{\star}$ and $g$ unchanged.
 
 ## Find and refine the flash positions
@@ -230,30 +232,29 @@ Adding a uniform offset to all four data values changes $b^{\star}$ by the same 
 ### Find new candidates
 
 HGCM scans the original above-threshold pixels in the group on each pass.
-A seed is an integer pixel with a residual maximum on both the horizontal and vertical axes.
+An unmasked seed is an integer pixel with a residual maximum on both the horizontal and vertical axes.
 For either axis, the center must equal or exceed both immediate neighbors and exceed at least one.
+The peak check treats missing and masked neighbors as lower than any finite pixel.
+On the first pass, the center of each connected saturated region can seed a fit based on the visible wings.
+HGCM tries those centers before the unmasked peaks.
 
 HGCM computes the fit gain at each seed. It sorts seeds by decreasing gain.
 Equal gains use row order, then column order.
-HGCM then evaluates each seed again against the current residual.
-Earlier accepted flashes can reduce the gain of a later seed.
+HGCM checks each unmasked seed again against the current residual.
+An earlier subtraction can remove the peak or reduce its gain.
 
 ### Refine a position
 
-HGCM evaluates the seed position first. It then evaluates axial offsets with
+HGCM evaluates the seed position first. It then evaluates axial and diagonal offsets with
 step size $s_0=\lfloor N/2\rfloor$ in grid units. It reduces the step to
 $s_{i+1}=\lfloor s_i/2\rfloor$ after each round and stops when the step reaches zero.
 For each step, it keeps the position with the highest valid gain.
-The default grid uses the following offsets.
-
-| Step | Trial offsets from the position at the start of that step |
-| --- | --- |
-| Half pixel | $(-\tfrac12,0),(\tfrac12,0),(0,-\tfrac12),(0,\tfrac12)$ |
-| Quarter pixel | $(-\tfrac14,0),(\tfrac14,0),(0,-\tfrac14),(0,\tfrac14)$ |
+The default grid uses a half-pixel step and then a quarter-pixel step.
+At each step, HGCM tests the four axial offsets and then the four diagonal offsets.
 
 A candidate replaces the previous best only when its gain is strictly larger.
-The search tests these positions in the displayed order.
-Each position must satisfy the amplitude and window requirements.
+Each trial requires a positive amplitude and enough usable pixels.
+The best trial must clear `min_amplitude` before HGCM keeps it.
 
 The fitted center must also meet two separation requirements.
 

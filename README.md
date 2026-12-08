@@ -70,7 +70,7 @@ a direct callback into a pBASEX spectrum accumulator.
 | `threshold` (required) | A pixel joins a spot when its intensity is strictly above background plus this value. |
 | `min_area` (default 3 pixels) | Minimum number of above-threshold pixels in a spot. Pixels connect along an edge or a corner. |
 | `overlap_area` (required) | Minimum spot area for overlap handling. Smaller retained spots yield one intensity-weighted center. Must be at least the minimum area. |
-| `overlap_method` (default `:profile`) | Fit overlapping flash profiles. Set `:gradient` to use gradient splitting. |
+| `overlap_method` | Defaults to `:profile` when you supply `flash_fit` and to `:gradient` otherwise. |
 | `merge_radius` (default 1.5 pixels) | Merge gradient candidates within a spot when their distance is below this radius. A radius of zero disables merging. |
 | `flash_fit` | Supply a prepared `FlashFit` for `:profile` whenever `overlap_area` is at most the number of pixels in the frame. |
 
@@ -98,7 +98,7 @@ serial scan for non-strided matrices.
 
 ## Fit overlapping flash profiles
 
-Profile fitting is the default overlap method. Build an odd-sized
+Supply a `FlashFit` to select profile fitting. Build an odd-sized
 `profile[x, y]` matrix from aligned, background-corrected
 isolated flashes. Center the profile on its middle pixel and include the
 flash tails. Use the same detector settings as in the frames to be processed.
@@ -110,8 +110,9 @@ centroid!(hits, workspace, frame, settings; background)
 ```
 
 `min_amplitude` is the minimum fitted peak signal in the frame’s intensity
-units. Calibrate it on known overlaps and backgrounds. The values in the
-example are starting points. For each eligible group, HGCM fits shifted
+units. HGCM applies it after refining the center. Calibrate it on known
+overlaps and backgrounds. The values in the example are starting points.
+For each eligible group, HGCM fits shifted
 copies of the profile to residual peaks and refits their positions and
 amplitudes together through repeated updates. It estimates a local constant
 background in each fit window. `subpixels=4` gives the default quarter-pixel
@@ -121,9 +122,9 @@ when you change the grid.
 Groups smaller than `overlap_area` use intensity moments. A fitted group
 can yield zero or more detections. Use `FlashFit(...; saturation=level)`
 to mask pixels at or above a known saturation value in the supplied frame.
-Fitted peaks require a full fit window inside the detector. Match the
-profile and fit options to the detector before using fitted counts in a
-quantitative spectrum.
+The fit can use the visible wings of a clipped flash. Near a detector edge,
+the fit uses only pixels inside the image. Match the profile and fit options
+to the detector before using fitted counts in a quantitative spectrum.
 
 See [estimate a calibration from measured frames](docs/flash-fit-calibration.md)
 to build the profile and choose the fit cutoffs. See [joint flash-profile
