@@ -61,7 +61,9 @@ The callback runs synchronously and serially, in the same order as
 makes no callback calls. `foreach_detection!` returns `nothing`.
 
 See [live frame processing](docs/live-processing.md) for workspace reuse and
-a direct callback into a pBASEX spectrum accumulator.
+a direct callback into a pBASEX spectrum accumulator. To finalize independent
+groups in parallel, use `foreach_detection_parallel!` with a
+`ParallelWorkspace` and one callback per worker.
 
 ## Centroiding options
 
