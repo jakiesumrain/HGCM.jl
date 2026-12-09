@@ -1,0 +1,396 @@
+# Joint flash-profile fitting
+
+HGCM estimates several flash centers in one connected group by fitting shifted copies of a measured flash profile.
+Each copy has its own position and amplitude. The fitted copies share one residual image.
+HGCM updates one copy at a time.
+
+## Select the groups to fit
+
+Supply one frame indexed as `image[x, y]` with one-based coordinates.
+Let $I_p$ be the intensity of pixel $p=(x,y)$, $B$ the scalar `background`, and $t$ the `threshold`.
+A pixel enters the connected-component search when
+
+$$
+I_p > B+t.
+$$
+
+Pixels that touch along an edge or a corner can belong to the same group.
+Let $G$ denote a group and $n_G=|G|$ its area in pixels.
+
+| Condition | Result |
+| --- | --- |
+| $n_G < \texttt{min\_area}$ | HGCM discards the group. |
+| $\texttt{min\_area} \le n_G < \texttt{overlap\_area}$ | HGCM returns one intensity-weighted centroid. |
+| $n_G \ge \texttt{overlap\_area}$ and `overlap_method=:profile` | HGCM uses the supplied `FlashFit`. The group can yield zero or more centers. |
+| $n_G \ge \texttt{overlap\_area}$ and `overlap_method=:gradient` | HGCM uses its gradient method. |
+
+Profile fitting is the default overlap method. Select `overlap_method=:gradient` for gradient splitting.
+In profile mode, supply a `FlashFit` when `overlap_area` is at most the frame's pixel count.
+HGCM checks this requirement before it alters the output vector or calls the callback.
+Set `overlap_area=length(frame) + 1` to use intensity-weighted centroids for all retained groups.
+
+For the intensity-weighted centroid, define $w_p=I_p-B$. Then
+
+$$
+{\hat{\boldsymbol c}}=\frac{\sum_{p\in G} w_p\,p}{\sum_{p\in G} w_p}.
+$$
+
+The group area controls which algorithm runs. HGCM applies the same rule to isolated flashes and overlapping flashes.
+See `append_traced!` in [the centroiding code](../src/HGCM.jl).
+
+## Prepare the flash profile
+
+Use `FlashFit(profile; min_amplitude, min_separation=1.5, passes=3, saturation=Inf, subpixels=4)`.
+Supply an odd-sized, finite, nonnegative matrix in `profile[x, y]` order.
+Each dimension must contain at least three pixels. Put the reference center on the middle pixel.
+HGCM requires at least one positive profile value.
+
+To measure a profile, select isolated flashes recorded at the same detector settings.
+Subtract the local background from each flash patch. Align each patch at subpixel precision.
+Normalize the patches before you combine them. Use enough pixels to include the flash tails.
+[Calibration procedure and worked example](flash-fit-calibration.md)
+
+HGCM divides the supplied profile $P$ by its maximum.
+
+$$
+T_{ij}=\frac{P_{ij}}{\max_{u,v} P_{uv}}.
+$$
+
+The amplitude multiplies this unit-peak profile. Consequently the amplitude has the intensity units of the frame.
+It estimates the peak of the normalized profile before interpolation. An interpolated kernel can have a sampled maximum below one.
+
+### Choose the subpixel grid
+
+Let $N$ be `subpixels`, the number of subdivisions per detector pixel on each axis.
+The implementation stores a position as an integer $q$ in units of $1/N$ pixel.
+Set $s=\lfloor N/2\rfloor$. Define the integer anchor $a$, the phase index $h$, and the offset $\delta$.
+
+$$
+a(q)=\left\lfloor\frac{q+s}{N}\right\rfloor,\qquad
+h(q)=1+\operatorname{mod}(q+s,N),\qquad
+\delta(q)=\frac{q}{N}-a(q)=\frac{h(q)-1-s}{N}.
+$$
+
+Each axis has $N$ offsets. HGCM precomputes $N^2$ pairs of offsets when it constructs `FlashFit`.
+With the default $N=4$, the offsets are $\{-\tfrac12,-\tfrac14,0,\tfrac14\}$.
+On this grid, $q=171$ represents $42.75$ pixels. Its anchor is $43$ and its offset is $-0.25$ pixels.
+With $N=8$, HGCM prepares 64 kernels at eighth-pixel spacing.
+
+For an offset $(\delta_x,\delta_y)$ and integer displacement $(d_x,d_y)$ from the anchor, sample $T$ at
+
+$$
+(u,v)=(d_x-\delta_x,\ d_y-\delta_y).
+$$
+
+Here $T$ uses coordinates relative to its middle pixel.
+Let $i=\lfloor u\rfloor$, $j=\lfloor v\rfloor$, $\lambda=u-i$, and $\mu=v-j$.
+The shifted kernel value is the bilinear interpolation
+
+$$
+\begin{aligned}
+K(d_x,d_y)={}&(1-\lambda)(1-\mu)T_{i,j}
++\lambda(1-\mu)T_{i+1,j}\\
+&+(1-\lambda)\mu T_{i,j+1}
++\lambda\mu T_{i+1,j+1}.
+\end{aligned}
+$$
+
+The implementation uses zero outside the profile matrix.
+For a profile of size $w\times h$, each shifted kernel has size $(w+2)\times(h+2)$.
+The extra row and column on each side contain the possible interpolation beyond the original profile.
+See `shifted_profile`, `anchor`, and `phase` in [the fitting code](../src/flash_fit.jl).
+
+## Form the residual image
+
+For each eligible group, HGCM starts with its pixel bounding box.
+It extends the box by half the kernel size plus two pixels on each side.
+It clips this box to the detector limits. The fit can use pixels below the threshold inside this box.
+
+Let $W$ denote the resulting rectangle. For $p\in W$, the initial residual is $R_p=I_p-B$.
+HGCM masks a pixel if its supplied value satisfies $I_p\ge \texttt{saturation}$.
+HGCM stores a masked pixel as `NaN` and excludes nonfinite residual values from least squares.
+The workspace reuses the residual, anchor grid, and candidate buffers across groups and frames.
+HGCM uses only the active rectangle of each image buffer.
+
+Let $\mathcal A$ be the set of accepted flashes in this group.
+Each flash $j$ has amplitude $a_j$ and center $\boldsymbol c_j$.
+Write $K_j(p)$ for its shifted kernel at pixel $p$, with value zero outside its kernel window.
+On the usable pixels, the residual is
+
+$$
+R_p = I_p-B-\sum_{j\in\mathcal A} a_j K_j(p).
+$$
+
+The group has its own residual image. HGCM fits different connected groups independently.
+The residual includes the effect of every accepted flash in this group whose kernel covers pixel $p$.
+
+## Derive the fit for one trial position
+
+A trial position fixes the shifted kernel and the window. HGCM clips the window to $W$.
+Let $\Omega$ be the finite pixels in the clipped window. If the window is clipped or masked, the fit requires at least three usable pixels and at least half of the clipped window, rounded up.
+Use $z_p=R_p$ for each residual value and $k_p=K(p)$ for the trial kernel value.
+
+HGCM fits an amplitude $a$ and a local constant background $b$ by unweighted least squares.
+
+$$
+J(a,b)=\sum_{p\in\Omega}(z_p-b-a k_p)^2.
+$$
+
+The constant $b$ absorbs a local offset relative to the residual. The fit estimates a new $b$ for each window.
+First solve for the best $b$ at a fixed $a$. Let $n=|\Omega|$, $\bar z=\sum z_p/n$, and $\bar k=\sum k_p/n$.
+
+$$
+\frac{\partial J}{\partial b}=-2\sum_{p\in\Omega}(z_p-b-a k_p)=0
+\quad\Longrightarrow\quad
+b^{\star}(a)=\bar z-a\bar k.
+$$
+
+Substitute $b^{\star}(a)$ into $J$. Write $z_p'=z_p-\bar z$ and $k_p'=k_p-\bar k$.
+
+$$
+\begin{aligned}
+J(a,b^{\star}(a))
+&=\sum_{p\in\Omega}(z_p'-a k_p')^2\\
+&=J_0-2aC+a^2 V,\\
+J_0&=\sum_{p\in\Omega}(z_p')^2,\\
+C&=\sum_{p\in\Omega} k_p' z_p',\\
+V&=\sum_{p\in\Omega}(k_p')^2.
+\end{aligned}
+$$
+
+When $V>0$, the derivative with respect to $a$ gives the least-squares amplitude.
+
+$$
+-2C+2aV=0
+\quad\Longrightarrow\quad
+a^{\star}=\frac{C}{V}.
+$$
+
+HGCM accumulates four sums over the same usable pixels. It obtains $C$ and $V$ without constructing centered arrays.
+
+$$
+\begin{aligned}
+S_k&=\sum k_p, & S_{kk}&=\sum k_p^2,\\
+S_z&=\sum z_p, & S_{kz}&=\sum k_p z_p,\\
+V&=S_{kk}-\frac{S_k^2}{n},&
+C&=S_{kz}-\frac{S_k S_z}{n}.
+\end{aligned}
+$$
+
+The implementation requires $V>\operatorname{eps}(\texttt{Float64})$.
+A constant kernel over the usable pixels gives $V=0$. In that case the local background can absorb the entire kernel.
+HGCM uses positive amplitude estimates to search for the best center.
+After the search, it accepts that center only when $a^{\star}\ge \texttt{min\_amplitude}$.
+
+For a window with all pixels usable, HGCM stores $S_k$ and $V$ for each of the $N^2$ kernel phases.
+Each trial then accumulates only $S_z$ and $S_{kz}$ in the original pixel order.
+For clipped windows or nonfinite residual values, HGCM computes all four sums on the usable pixels.
+
+The fit gain is the decrease in squared error within the window relative to a constant-only fit.
+
+$$
+\begin{aligned}
+g&=J_0-J(a^{\star},b^{\star}(a^{\star}))\\
+ &=2a^{\star}C-(a^{\star})^2V\\
+ &=\frac{C^2}{V}=(a^{\star})^2V.
+\end{aligned}
+$$
+
+HGCM rejects a negative correlation even though $C^2/V$ is positive.
+Gain has units of intensity squared. The program accumulates the sums in `fit_flash_at`. [Julia implementation](../src/flash_fit.jl)
+
+For a positive fit, the amplitude cutoff is equivalent to the local gain cutoff
+
+$$
+g\ge \texttt{min\_amplitude}^{\,2}\,V.
+$$
+
+The kernel phase and pixel mask can change $V$ between trial positions.
+For a fixed trial with independent noise of common variance $\sigma^2$, the amplitude variance is
+
+$$
+\operatorname{Var}(a^\star)=
+\frac{\operatorname{Var}(\sum_{p\in\Omega} k_p' z_p)}{V^2}
+=\frac{\sigma^2\sum_{p\in\Omega}(k_p')^2}{V^2}
+=\frac{\sigma^2}{V}.
+$$
+
+This noise result assumes a fixed window and a fixed trial position.
+HGCM uses a fixed amplitude cutoff in intensity units. Use known overlaps and representative backgrounds to set the cutoff.
+
+### Numerical example
+
+Suppose the usable values are $k=(0,1,0,1)$ and $z=(10,50,10,50)$.
+Then $\bar k=0.5$, $\bar z=30$, $V=1$, and $C=40$.
+The fitted amplitude is $40$ and the fitted background is $10$. The fit gain is $1600$.
+
+If this is the best position after the search, an amplitude cutoff of $35$ accepts it and a cutoff of $50$ rejects it.
+Adding a uniform offset to all four data values changes $b^{\star}$ by the same offset. It leaves $a^{\star}$ and $g$ unchanged.
+
+## Find and refine the flash positions
+
+### Find new candidates
+
+HGCM scans the original above-threshold pixels in the group on each pass.
+An unmasked seed is an integer pixel with a residual maximum on both the horizontal and vertical axes.
+For either axis, the center must equal or exceed both immediate neighbors and exceed at least one.
+The peak check treats missing and masked neighbors as lower than any finite pixel.
+On the first pass, the center of each connected saturated region can seed a fit based on the visible wings.
+HGCM tries those centers before the unmasked peaks.
+
+HGCM computes the fit gain at each seed. It sorts seeds by decreasing gain.
+Equal gains use row order, then column order.
+HGCM checks each unmasked seed again against the current residual.
+An earlier subtraction can remove the peak or reduce its gain.
+
+### Refine a position
+
+HGCM evaluates the seed position first. It then evaluates axial and diagonal offsets with
+step size $s_0=\lfloor N/2\rfloor$ in grid units. It reduces the step to
+$s_{i+1}=\lfloor s_i/2\rfloor$ after each round and stops when the step reaches zero.
+For each step, it keeps the position with the highest valid gain.
+The default grid uses a half-pixel step and then a quarter-pixel step.
+At each step, HGCM tests the four axial offsets and then the four diagonal offsets.
+
+A candidate replaces the previous best only when its gain is strictly larger.
+Each trial requires a positive amplitude and enough usable pixels.
+The best trial must clear `min_amplitude` before HGCM keeps it.
+
+The fitted center must also meet two separation requirements.
+
+1. Its integer anchor must be empty.
+2. Its distance from every other accepted center must be at least `min_separation`.
+
+HGCM checks the second condition with squared distances in grid units.
+
+$$
+(q_x-q_{x,j})^2+(q_y-q_{y,j})^2\ \ge\ (N\,\texttt{min\_separation})^2.
+$$
+
+HGCM uses an integer grid that stores the accepted flash at each occupied anchor.
+The grid limits the distance checks to nearby anchors.
+Each accepted flash adds its center to the grid and subtracts $aK$ from the residual.
+See `refine_flash`, `is_separated`, and `update_residual!`. [Julia implementation](../src/flash_fit.jl)
+
+## Why the fit is joint
+
+Overlapping flashes contribute to the same pixels. The residual carries the current contributions of all accepted flashes.
+For any accepted flash $j$, HGCM adds back that flash's current contribution before it refits $j$.
+
+$$
+z_p^{(j)}=R_p+a_jK_j(p)
+=I_p-B-\sum_{\ell\in\mathcal A,\ \ell\ne j}a_\ell K_\ell(p).
+$$
+
+HGCM estimates the new position and amplitude using $z_p^{(j)}$.
+It then subtracts the new contribution from this residual.
+
+$$
+R_p^{\text{new}}=z_p^{(j)}-a_j^{\text{new}}K_j^{\text{new}}(p).
+$$
+
+If every trial fails, HGCM leaves the old contribution out of the residual and clears that flash's anchor.
+Each refit uses the latest values for the other flashes. This is a coordinate update on the shared residual.
+HGCM visits the accepted flashes in their insertion order.
+
+### Relationship to simultaneous least squares
+
+Consider a reference problem with fixed centers, one common usable window, and one constant background.
+Let the columns of $K$ contain the trial kernels on that window.
+Let $M=\mathbb I-\mathbf 1\mathbf 1^\mathsf T/n$ remove the mean over the window.
+
+$$
+\min_{b,\boldsymbol a}\left\|\boldsymbol z-b\mathbf 1-K\boldsymbol a\right\|_2^2
+\quad\Longrightarrow\quad
+\min_{\boldsymbol a}\left\|M\boldsymbol z-MK\boldsymbol a\right\|_2^2.
+$$
+
+For this reference problem, the unconstrained amplitudes satisfy the normal equations.
+
+$$
+(K^\mathsf T M K)\boldsymbol a=K^\mathsf T M\boldsymbol z.
+$$
+
+The off-diagonal term $k_i^\mathsf T M k_j$ couples amplitudes where profiles overlap.
+With the other amplitudes fixed, the equation for $a_j$ becomes
+
+$$
+a_j=
+\frac{k_j^\mathsf T M\bigl(\boldsymbol z-\sum_{\ell\ne j}a_\ell k_\ell\bigr)}
+     {k_j^\mathsf T M k_j}.
+$$
+
+This equation gives the same one-amplitude formula as the local fit on that window.
+HGCM uses a bounded sequence of local updates with moving centers, local windows, and amplitude gates.
+Each gain uses the constant-only reference error for its own trial window.
+The returned solution depends on the seeds and the number of passes.
+
+### Why very close flashes are difficult
+
+For two fixed kernels in the reference problem, let $V_j=k_j^\mathsf T M k_j$ and $U=k_1^\mathsf T M k_2$.
+Define the correlation of the mean-removed kernels as $\rho=U/\sqrt{V_1 V_2}$.
+Their two-amplitude normal matrix has determinant
+
+$$
+\det
+\begin{pmatrix}
+V_1 & U\\
+U & V_2
+\end{pmatrix}
+=V_1V_2-U^2=V_1V_2(1-\rho^2).
+$$
+
+Let $C_j=k_j^\mathsf T M\boldsymbol z$.
+When the determinant is positive, the unconstrained solution of the two-amplitude reference problem is
+
+$$
+a_1=\frac{V_2 C_1-U C_2}{V_1V_2-U^2},
+\qquad
+a_2=\frac{V_1 C_2-U C_1}{V_1V_2-U^2}.
+$$
+
+As the centers approach one another, the kernels become similar. Then $\rho$ approaches one.
+The small denominator makes the individual amplitudes sensitive to changes in $C_1$ and $C_2$.
+The data constrain their combined signal more strongly than either amplitude.
+When two kernels are identical, the determinant is zero and only their summed amplitude is identifiable.
+Weak residual seeds, the finite search, masking, and the separation rule can also prevent a split.
+
+## Finish the group and return detections
+
+Each pass searches for seeds, inserts accepted flashes, and refits the accepted list.
+`passes` sets the maximum number of passes. An empty seed list ends the search early.
+HGCM then performs one final refit. Only flashes with positive fitted amplitudes produce detections.
+
+HGCM converts the local grid coordinates to one-based frame coordinates.
+For a residual box that starts at $(x_{\min},y_{\min})$, the reported center is
+
+$$
+(x_{\mathrm{frame}},y_{\mathrm{frame}})
+=\left(x_{\min}-1+\frac{q_x}{N},\ y_{\min}-1+\frac{q_y}{N}\right).
+$$
+
+Each detection uses `method=:profile`. Its `weight` is the fitted amplitude. Its `area` is $n_G$, the original group area.
+Every detection from the group carries the same area.
+The fitted signal integrated over the full kernel would be $a_j\sum_p K_j(p)$.
+For a count histogram, each accepted detection contributes one count at its reported position.
+Both `centroid!` and `foreach_detection!` emit the final fitted detections in the same order.
+See `refit_flashes!` and `fit_component!`. [Julia implementation](../src/flash_fit.jl)
+
+## Calibrate and validate the fit
+
+Use known overlaps to select `min_amplitude` and `min_separation`.
+Include isolated flashes, close pairs with unequal amplitudes, dense patches, and patches without flashes.
+Use measured flash shapes and representative detector noise and backgrounds.
+Measure recall, false detections, count bias, and position error by separation and local density.
+
+| Option | Effect |
+| --- | --- |
+| `min_amplitude` | Rejects trials with fitted amplitude below the cutoff. Applies after the local background fit. |
+| `min_separation` | Sets the minimum center distance within a group. Default is 1.5 pixels. The anchor rule applies separately. |
+| `passes` | Sets the maximum number of seed-search rounds. Default is 3. Each round can reveal residual peaks after subtraction. |
+| `subpixels` | Sets the positive integer number of grid subdivisions per pixel along each axis. Default is 4. Kernel storage grows as $N^2$. |
+| `saturation` | Masks pixels at or above the supplied value during profile fitting. Default is `Inf`. Group labeling still uses the supplied image. |
+| `overlap_area` | Selects which groups enter the profile fitter. `merge_radius` applies to gradient candidates. |
+
+Use the same centering, inversion, and normalization to compare energy spectra.
+Agreement between spectra measures agreement between methods. Known flash positions and counts provide the reference for accuracy.

@@ -1,26 +1,42 @@
 module HGCM
 
-export Settings, Workspace, Detection, centroid!, foreach_detection!, clipped_background!
+export Settings, Workspace, Detection, FlashFit, centroid!, foreach_detection!, clipped_background!
 
-"""Spot selection and overlap settings. Threshold is in background-subtracted ADU."""
+include("flash_fit.jl")
+
+"""
+Spot selection and overlap settings. Threshold is in background-subtracted ADU.
+Profile fitting is the default overlap method. Supply `flash_fit` if the frame
+can contain a group of `overlap_area` pixels. Select `:gradient` for gradient splitting.
+Set `overlap_area` above the frame's pixel count for moments only.
+"""
 struct Settings
     threshold::Float64
     min_area::Int
     overlap_area::Int
     merge_radius::Float64
+    overlap_method::Symbol
+    flash_fit::Union{Nothing,FlashFit}
 
-    function Settings(; threshold, min_area=3, overlap_area, merge_radius=1.5)
+    function Settings(; threshold, min_area=3, overlap_area, merge_radius=1.5,
+                      flash_fit::Union{Nothing,FlashFit}=nothing,
+                      overlap_method::Symbol=:profile)
         isfinite(threshold) && threshold > 0 || throw(ArgumentError("threshold must be finite and positive"))
         min_area >= 1 || throw(ArgumentError("min_area must be positive"))
         overlap_area >= min_area || throw(ArgumentError("overlap_area must be at least min_area"))
         isfinite(merge_radius) && merge_radius >= 0 || throw(ArgumentError("merge_radius must be finite and nonnegative"))
-        new(threshold, min_area, overlap_area, merge_radius)
+        overlap_method in (:profile, :gradient) ||
+            throw(ArgumentError("overlap_method must be :profile or :gradient"))
+        overlap_method === :gradient && flash_fit !== nothing &&
+            throw(ArgumentError("flash_fit applies only to overlap_method=:profile"))
+        new(threshold, min_area, overlap_area, merge_radius, overlap_method, flash_fit)
     end
 end
 
 """
-One-based subpixel x/y. Weight is the peak signal or the sum of merged peak signals.
-`area` counts the above-threshold pixels in the connected group. Gradient
+One-based subpixel x/y. Weight is the peak signal, the sum of merged peak
+signals, or the fitted peak amplitude for `:profile` detections.
+`area` counts the above-threshold pixels in the connected group. Multiple
 detections from the same group share its area.
 """
 struct Detection
@@ -51,11 +67,14 @@ mutable struct Workspace
     histogram::Vector{Int}
     labels::Union{Nothing,LabelWorkspace}
     candidate_grid::CandidateGrid
+    flash_fit_workspace::FlashFitWorkspace
 end
 
 Workspace(visited, queue, candidates, histogram) = Workspace(visited, queue, candidates, histogram, nothing)
 Workspace(visited, queue, candidates, histogram, labels) =
     Workspace(visited, queue, candidates, histogram, labels, CandidateGrid())
+Workspace(visited, queue, candidates, histogram, labels, candidate_grid) =
+    Workspace(visited, queue, candidates, histogram, labels, candidate_grid, FlashFitWorkspace())
 
 function Workspace(; labeling::Symbol=:runs, tiles::Integer=Threads.nthreads())
     labeling in (:runs, :tiled, :stock) || throw(ArgumentError("labeling must be :runs, :tiled, or :stock"))
@@ -142,7 +161,7 @@ Detect spots in one 2D frame indexed as `image[x, y]`. Replace the contents of
 """
 function centroid!(detections::Vector{Detection}, workspace::Workspace,
                    image::AbstractMatrix{<:Real}, settings::Settings; background::Real=0)
-    validate_centroid_input(image, background)
+    validate_centroid_input(image, settings, background)
     empty!(detections)
     centroid_frame!(detections, workspace, image, settings, background)
     return detections
@@ -170,6 +189,7 @@ end
 Call `emit(detection)` once per finalized detection in the same order as
 `centroid!`. Calls are synchronous and serial, including with tiled labeling.
 Gradient detections are emitted after candidate merging for their component.
+Profile detections are emitted after refitting their component.
 Callback return values are ignored. This function returns `nothing`.
 
 Pass the image and background in the same units as for `centroid!`. Keep the
@@ -177,13 +197,17 @@ image and workspace available to this call until all callbacks finish.
 """
 function foreach_detection!(emit, workspace::Workspace, image::AbstractMatrix{<:Real},
                             settings::Settings; background::Real=0)
-    validate_centroid_input(image, background)
+    validate_centroid_input(image, settings, background)
     return centroid_frame!(DetectionCallback(emit), workspace, image, settings, background)
 end
 
-function validate_centroid_input(image, background)
+function validate_centroid_input(image, settings, background)
     Base.require_one_based_indexing(image)
     isfinite(background) || throw(ArgumentError("background must be finite"))
+    if settings.overlap_method === :profile && settings.flash_fit === nothing &&
+       settings.overlap_area <= length(image)
+        throw(ArgumentError("provide flash_fit for profile fitting, choose overlap_method=:gradient, or set overlap_area above length(image)"))
+    end
     return nothing
 end
 
@@ -242,6 +266,11 @@ function append_traced!(detections, workspace, image, settings, background, weig
     queue, candidates = workspace.queue, workspace.candidates
     area = length(queue)
     if area >= settings.overlap_area
+        if settings.overlap_method === :profile
+            fit_component!(detections, workspace.flash_fit_workspace, image, queue,
+                           settings.flash_fit::FlashFit, background)
+            return nothing
+        end
         width, height = size(image)
         empty!(candidates)
         grid = workspace.candidate_grid

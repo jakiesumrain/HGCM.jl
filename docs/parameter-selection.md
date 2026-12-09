@@ -22,6 +22,9 @@ spot sizes. Keep the same frames and preprocessing when comparing settings.
 
 ## Tune gradient splitting
 
+Set `overlap_method=:gradient` for this sweep. For profile fitting,
+see [joint flash-profile fitting](joint-flash-profile-fitting.md).
+
 `overlap_area` is the minimum number of connected, above-threshold pixels
 that triggers a gradient peak search. Lowering it makes more groups eligible
 for splitting. Each resulting center carries the original group's `area`.
@@ -50,7 +53,8 @@ Julia matrix, use the same dark-map orientation as the frame.
 using HGCM
 
 corrected = Float64.(raw_frame) .- dark_map
-settings = Settings(threshold=28, min_area=2, overlap_area=200, merge_radius=1.5)
+settings = Settings(threshold=28, min_area=2, overlap_area=200,
+                    overlap_method=:gradient, merge_radius=1.5)
 workspace = Workspace(labeling=:tiled, tiles=8)
 hits = centroid!(Detection[], workspace, corrected, settings; background=0.0)
 ```
