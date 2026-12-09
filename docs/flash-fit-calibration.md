@@ -114,13 +114,19 @@ It used 320 simulated patches with amplitudes drawn from the measured flashes.
 The patches used a simulated baseline and noise, including a broad background
 in the crowded and background-only cases.
 
-At 50 ADU, the fit matched 361 of 640 injected flashes within 1.25 pixels and
-returned 473 detections in total. It returned zero detections on the 80
-simulated background-only patches. It matched 56 of the 160 flashes in the
-pair cases. The 50 ADU cutoff gave the highest F1 score in the sweep. Here F1
-is twice the matched count divided by the sum of the injected and fitted counts.
-The sweep held the minimum separation fixed. These results measure recovery
-under the injection model.
+The sweep held the minimum separation fixed. It matched detections to injected
+flashes within 1.25 pixels. F1 is twice the matched count divided by the sum
+of the injected and fitted counts. These results measure recovery under the
+injection model.
+
+| Fitter revision | Matches at 50 ADU, out of 640 | Pair matches at 50 ADU, out of 160 | Background-only detections at 50 ADU | F1 at 50 ADU | Highest tested F1 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `81df7a4`, before the threshold and edge changes | 361 | 56 | 0 | 0.649 | 0.649 at 50 ADU |
+| `652ce1a`, after the threshold and edge changes | 367 | 61 | 12 | 0.611 | 0.628 at 60 ADU |
+
+The same 500 measured frames at 50 ADU yielded 496,298 detections at
+`81df7a4` and 539,449 at `652ce1a`. The count increased by 8.7% with the
+same measured profile, frame background estimates, and grouping settings.
 
 Use the measured matrix and selected cutoffs to prepare the calibration once.
 
@@ -132,8 +138,8 @@ flash_fit = FlashFit(profile; min_amplitude=50.0, min_separation=2.0)
 settings = Settings(; threshold=28, min_area=2, overlap_area=200, flash_fit)
 ```
 
-The example uses the calibration from the measured patches and the production
-grouping settings from the 500-frame run. Prepare a new `FlashFit` if you change
+The example uses the 50 ADU cutoff and grouping settings from the recorded
+500-frame comparison. Prepare a new `FlashFit` if you change
 the template or the fit cutoffs. Reuse the prepared settings for subsequent
 frames with the same detector settings.
 
