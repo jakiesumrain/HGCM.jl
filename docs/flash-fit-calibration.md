@@ -144,15 +144,19 @@ All spectra use Hansen–Law inversion with all four quadrants and symmetry
 averaging across both axes. The intensity percentages use each spectrum's
 taller Xe 4d peak as the reference.
 
-Use 60 ADU as the starting cutoff for this acquisition. The remaining
-low-energy excess and the limited recovery in the simulated pair cases
-leave the absolute center yield uncertain.
+To reproduce the 60 ADU result above, use `early_seed_cutoff=false`.
+This applies the amplitude cutoff after refinement, as in `652ce1a`.
+In the current default mode, HGCM also tests the cutoff at unmasked seeds.
+Repeat the cutoff sweep if you change that mode. The remaining low-energy
+excess and limited recovery in the simulated pair cases leave the absolute
+center yield uncertain.
 
 ```julia
 using HGCM
 
 # profile is the measured matrix in x, y order.
-flash_fit = FlashFit(profile; min_amplitude=60.0, min_separation=2.0)
+flash_fit = FlashFit(profile; min_amplitude=60.0, min_separation=2.0,
+                     early_seed_cutoff=false)
 settings = Settings(; threshold=28, min_area=2, overlap_area=200, flash_fit)
 ```
 
