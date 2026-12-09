@@ -105,17 +105,59 @@ Supply a `FlashFit` for the default profile fitter. Build an odd-sized
 isolated flashes. Center the profile on its middle pixel and include the
 flash tails. Use the same detector settings as in the frames to be processed.
 
+### Process recorded frames
+
+Pass an iterable of recorded `UInt16` matrices indexed as `frame[x, y]` and
+the calibrated `profile`. For a recording already loaded as an array indexed
+by `[x, y, shot]`, use `eachslice(recording; dims=3)` as the frame iterable.
+This example uses HGCM directly and returns one detection vector per shot.
+
 ```julia
-flash_fit = FlashFit(profile; min_amplitude=35, min_separation=2.0)
-settings = Settings(threshold=28, min_area=2, overlap_area=200, flash_fit=flash_fit)
-centroid!(hits, workspace, frame, settings; background)
+using HGCM
+
+function centroid_recording(frames, profile;
+                            gradient_warm_start=false, early_seed_cutoff=true)
+    flash_fit = FlashFit(profile; min_amplitude=50.0, min_separation=2.0,
+                         gradient_warm_start, early_seed_cutoff)
+    settings = Settings(; threshold=28, min_area=2, overlap_area=200, flash_fit)
+    workspace = Workspace()
+    hits = Detection[]
+    detections_by_frame = Vector{Detection}[]
+
+    for frame in frames
+        background = clipped_background!(workspace, frame)
+        centroid!(hits, workspace, frame, settings; background)
+        push!(detections_by_frame, copy(hits))
+    end
+    return detections_by_frame
+end
+
+detections = centroid_recording(frames, profile;
+                               gradient_warm_start=true, early_seed_cutoff=true)
 ```
 
-`min_amplitude` is the minimum fitted peak signal in the frame’s intensity
-units. By default, HGCM applies it at each unmasked seed and again after
-refinement. Set `early_seed_cutoff=false` to apply it only after refinement.
-Calibrate the cutoff with known overlaps and backgrounds in the chosen mode.
-The values in the example are starting points.
+The example reuses the fitted profile, workspace, and detection buffer across
+frames. Each call to `centroid!` replaces the contents of `hits`, so the loop
+copies the detections it keeps. To write detections as you go, consume `hits`
+inside the loop before the next call. Use threshold and fit settings from your
+detector calibration.
+
+### Configure the seed search
+
+- `gradient_warm_start=true` tests an additional starting position for each
+  eligible unmasked seed in profile fitting. HGCM estimates the position from
+  the gradient of the current residual and rounds it to the subpixel grid.
+  The profile fitter starts there if the proposal improves the fit and meets
+  the minimum-separation rule. The default is `false`.
+- `early_seed_cutoff=true` applies `min_amplitude` at the initial integer
+  position of each unmasked seed and again after refinement. This is the
+  default. Set `early_seed_cutoff=false` to apply the amplitude cutoff only
+  after refinement. Seeds from saturated regions always use the final cutoff.
+
+`min_amplitude` is the minimum fitted peak signal in the frame's intensity
+units. Calibrate it with known overlaps and backgrounds using the seed options
+you plan to run.
+
 For each eligible group, HGCM fits shifted
 copies of the profile to residual peaks and refits their positions and
 amplitudes together through repeated updates. It estimates a local constant
