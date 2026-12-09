@@ -60,6 +60,10 @@ can share the prepared fit. See the [PBASEX usage guide](https://github.com/jaki
 
 ## Fit flash profiles with private spectrum tallies
 
+Use HGCM with `ParallelWorkspace` and PBASEX with `spectrum(tallies)`.
+[HGCM PR #7](https://github.com/jakiesumrain/HGCM.jl/pull/7) ·
+[PBASEX PR #22](https://github.com/jakiesumrain/PBASEX-Julia/pull/22)
+
 Use a Julia process with multiple compute threads. After labeling strips and
 joining their boundaries, HGCM finalizes independent groups in parallel.
 Give each worker its own accumulator and share the prepared fit.

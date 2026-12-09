@@ -316,6 +316,10 @@ end
     @test_throws ArgumentError ParallelWorkspace(; tiles=0)
     @test_throws ArgumentError foreach_detection_parallel!(emitters[1:2], parallel, image,
                                                           profile_settings; background=60)
+    uncalibrated = Settings(threshold=15, min_area=2, overlap_area=10)
+    @test_throws ArgumentError foreach_detection_parallel!(emitters, parallel, image,
+                                                           uncalibrated; background=60)
+    @test all(isempty, outputs)
     for settings in (profile_settings, gradient_settings)
         expected = centroid!(Detection[], inline, image, settings; background=60)
         @test any(hit -> hit.method === settings.overlap_method && hit.y == 24, expected)
