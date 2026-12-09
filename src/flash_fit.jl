@@ -15,11 +15,14 @@ end
 
 """
     FlashFit(profile; min_amplitude, min_separation=1.5, passes=3,
-             saturation=Inf, subpixels=4)
+             saturation=Inf, subpixels=4, early_seed_cutoff=true)
 
 Prepare an odd-sized, nonnegative single-flash profile indexed as `profile[x, y]`,
 with its origin at the middle pixel. The fit normalizes it to unit peak.
-`min_amplitude` is the smallest peak signal accepted after refining the center.
+`min_amplitude` is the smallest accepted fitted peak signal. By default, it
+also filters unmasked seeds before refinement. Set `early_seed_cutoff=false`
+to apply the cutoff only after refinement. Seeds from saturated regions
+always use the final cutoff.
 `min_separation` is the minimum distance between fitted centers in one group.
 The fit keeps at most one center per nearest detector pixel.
 `passes` bounds the rounds of finding residual peaks and refitting their
@@ -33,10 +36,11 @@ struct FlashFit{N}
     min_separation::Float64
     passes::Int
     saturation::Float64
+    early_seed_cutoff::Bool
 
     function FlashFit(profile::AbstractMatrix{<:Real}; min_amplitude,
                       min_separation=1.5, passes::Integer=3, saturation=Inf,
-                      subpixels::Integer=4)
+                      subpixels::Integer=4, early_seed_cutoff::Bool=true)
         Base.require_one_based_indexing(profile)
         all(n -> n >= 3 && isodd(n), size(profile)) ||
             throw(ArgumentError("profile dimensions must be odd and at least three"))
@@ -55,7 +59,7 @@ struct FlashFit{N}
         offsets = -(n ÷ 2):(n - 1 - n ÷ 2)
         template = Matrix{Float64}(profile ./ peak)
         kernels = [FlashKernel(shifted_profile(template, dx / n, dy / n)) for dx in offsets, dy in offsets]
-        return new{n}(kernels, min_amplitude, min_separation, passes, saturation)
+        return new{n}(kernels, min_amplitude, min_separation, passes, saturation, early_seed_cutoff)
     end
 end
 
@@ -313,8 +317,12 @@ function fit_component!(detections, scratch, image, queue, fit, background)
             px, py = Tuple(points[index])
             x, y = px-xlo+1, py-ylo+1
             flash_seed(residual, x, y) || continue
-            _, gain = fit_flash_at(residual, fit, n*x, n*y)
-            gain > 0 && push!(seeds, (-gain, n*y, n*x))
+            amplitude, gain = fit_flash_at(residual, fit, n*x, n*y)
+            gain > 0 || continue
+            if fit.early_seed_cutoff && amplitude < fit.min_amplitude
+                continue
+            end
+            push!(seeds, (-gain, n*y, n*x))
         end
         isempty(seeds) && break
         sort!(seeds)

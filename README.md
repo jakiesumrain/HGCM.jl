@@ -112,8 +112,10 @@ centroid!(hits, workspace, frame, settings; background)
 ```
 
 `min_amplitude` is the minimum fitted peak signal in the frame’s intensity
-units. HGCM applies it after refining the center. Calibrate it on known
-overlaps and backgrounds. The values in the example are starting points.
+units. By default, HGCM applies it at each unmasked seed and again after
+refinement. Set `early_seed_cutoff=false` to apply it only after refinement.
+Calibrate the cutoff with known overlaps and backgrounds in the chosen mode.
+The values in the example are starting points.
 For each eligible group, HGCM fits shifted
 copies of the profile to residual peaks and refits their positions and
 amplitudes together through repeated updates. It estimates a local constant

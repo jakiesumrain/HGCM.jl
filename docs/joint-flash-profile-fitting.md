@@ -40,7 +40,7 @@ See `append_traced!` in [the centroiding code](../src/HGCM.jl).
 
 ## Prepare the flash profile
 
-Use `FlashFit(profile; min_amplitude, min_separation=1.5, passes=3, saturation=Inf, subpixels=4)`.
+Use `FlashFit(profile; min_amplitude, min_separation=1.5, passes=3, saturation=Inf, subpixels=4, early_seed_cutoff=true)`.
 Supply an odd-sized, finite, nonnegative matrix in `profile[x, y]` order.
 Each dimension must contain at least three pixels. Put the reference center on the middle pixel.
 HGCM requires at least one positive profile value.
@@ -238,8 +238,14 @@ The peak check treats missing and masked neighbors as lower than any finite pixe
 On the first pass, the center of each connected saturated region can seed a fit based on the visible wings.
 HGCM tries those centers before the unmasked peaks.
 
-HGCM computes the fit gain at each seed. It sorts seeds by decreasing gain.
-Equal gains use row order, then column order.
+HGCM computes the fit gain and amplitude at each unmasked seed. It keeps
+seeds with positive gain. With `early_seed_cutoff=true`, the default, it also
+requires the seed amplitude to meet `min_amplitude` before refining the center.
+Set `early_seed_cutoff=false` to apply the amplitude cutoff after refinement.
+The fit applies the cutoff after refinement for seeds from saturated regions
+in either mode.
+
+HGCM sorts seeds by decreasing gain. Equal gains use row order, then column order.
 HGCM checks each unmasked seed again against the current residual.
 An earlier subtraction can remove the peak or reduce its gain.
 
@@ -385,7 +391,8 @@ Measure recall, false detections, count bias, and position error by separation a
 
 | Option | Effect |
 | --- | --- |
-| `min_amplitude` | Rejects trials with fitted amplitude below the cutoff. Applies after the local background fit. |
+| `min_amplitude` | Minimum fitted peak amplitude after refinement. Also applies at unmasked seeds by default. |
+| `early_seed_cutoff` | Apply the amplitude cutoff at unmasked seeds when `true` (default). Set to `false` to apply it only after refinement. |
 | `min_separation` | Sets the minimum center distance within a group. Default is 1.5 pixels. The anchor rule applies separately. |
 | `passes` | Sets the maximum number of seed-search rounds. Default is 3. Each round can reveal residual peaks after subtraction. |
 | `subpixels` | Sets the positive integer number of grid subdivisions per pixel along each axis. Default is 4. Kernel storage grows as $N^2$. |

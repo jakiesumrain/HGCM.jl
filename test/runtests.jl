@@ -93,17 +93,20 @@ end
     end
 end
 
-@testset "Refine before applying the flash amplitude cutoff" begin
+@testset "Choose when to apply the flash amplitude cutoff" begin
     profile = [exp(-(x^2 + y^2) / (2 * 1.3^2)) for x in -4:4, y in -4:4]
     shifted = HGCM.shifted_profile(profile, -0.5, -0.5)
     workspace = Workspace()
     for subpixels in (2, 4)
-        flash_fit = FlashFit(profile; min_amplitude=50, subpixels)
+        default_fit = FlashFit(profile; min_amplitude=50, subpixels)
+        early = Settings(; threshold=12, min_area=2, overlap_area=8, flash_fit=default_fit)
+        flash_fit = FlashFit(profile; min_amplitude=50, subpixels, early_seed_cutoff=false)
         settings = Settings(; threshold=12, min_area=2, overlap_area=8, flash_fit)
         image = fill(60.0, 33, 33)
         image[12:22, 12:22] .+= 55 .* shifted
         amplitude, _ = HGCM.fit_flash_at(image .- 60, flash_fit, 16subpixels, 16subpixels)
         @test 0 < amplitude < flash_fit.min_amplitude
+        @test isempty(centroid!(Detection[], workspace, image, early; background=60))
         hit = only(centroid!(Detection[], workspace, image, settings; background=60))
         @test (hit.x, hit.y) == (16.5, 16.5)
         @test hit.weight ≈ 55
