@@ -24,8 +24,8 @@ Let $G$ denote a group and $n_G=|G|$ its area in pixels.
 | $n_G \ge \texttt{overlap\_area}$ and `overlap_method=:profile` | HGCM uses the supplied `FlashFit`. The group can yield zero or more centers. |
 | $n_G \ge \texttt{overlap\_area}$ and `overlap_method=:gradient` | HGCM uses its gradient method. |
 
-Supplying a `FlashFit` selects profile fitting by default. Gradient splitting is the default otherwise.
-If you explicitly select `:profile`, supply a `FlashFit` when `overlap_area` is at most the frame's pixel count.
+Profile fitting is the default overlap method. Select `overlap_method=:gradient` for gradient splitting.
+In profile mode, supply a `FlashFit` when `overlap_area` is at most the frame's pixel count.
 HGCM checks this requirement before it alters the output vector or calls the callback.
 Set `overlap_area=length(frame) + 1` to use intensity-weighted centroids for all retained groups.
 

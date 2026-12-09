@@ -72,7 +72,7 @@ groups in parallel, use `foreach_detection_parallel!` with a
 | `threshold` (required) | A pixel joins a spot when its intensity is strictly above background plus this value. |
 | `min_area` (default 3 pixels) | Minimum number of above-threshold pixels in a spot. Pixels connect along an edge or a corner. |
 | `overlap_area` (required) | Minimum spot area for overlap handling. Smaller retained spots yield one intensity-weighted center. Must be at least the minimum area. |
-| `overlap_method` | Defaults to `:profile` when you supply `flash_fit` and to `:gradient` otherwise. |
+| `overlap_method` (default `:profile`) | Fits overlapping flash profiles. Select `:gradient` for gradient splitting. |
 | `merge_radius` (default 1.5 pixels) | Merge gradient candidates within a spot when their distance is below this radius. A radius of zero disables merging. |
 | `flash_fit` | Supply a prepared `FlashFit` for `:profile` whenever `overlap_area` is at most the number of pixels in the frame. |
 
@@ -100,7 +100,7 @@ serial scan for non-strided matrices.
 
 ## Fit overlapping flash profiles
 
-Supply a `FlashFit` to select profile fitting. Build an odd-sized
+Supply a `FlashFit` for the default profile fitter. Build an odd-sized
 `profile[x, y]` matrix from aligned, background-corrected
 isolated flashes. Center the profile on its middle pixel and include the
 flash tails. Use the same detector settings as in the frames to be processed.

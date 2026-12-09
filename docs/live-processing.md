@@ -13,12 +13,15 @@ may already contain earlier detections from that frame.
 
 ## Accumulate a pBASEX spectrum per frame
 
+Use a PBASEX revision with `CentroidSpectrumAccumulator`.
+[PBASEX PR #20](https://github.com/jakiesumrain/PBASEX-Julia/pull/20)
+
 Load an unweighted quadrant basis as a `BASISData{Float64}` and use a square
 detector frame. Prepare the fit once for a fixed frame shape, detector center,
 and fit settings. HGCM indexes the frame as `frame[x, y]`. PBASEX takes the
 shape in `(rows, columns)` order and the center as a one-based `(x, y)` pair.
 
-Prepare a `FlashFit` from isolated flashes to select profile fitting.
+Prepare a `FlashFit` from isolated flashes for the default profile fitter.
 Choose the threshold, group areas, and minimum amplitude for the detector.
 [Estimate a profile calibration from measured frames](flash-fit-calibration.md)
 
@@ -32,7 +35,7 @@ fit = PrecomputedCentroidSpectrum(basis, frame_shape;
 workspace = Workspace(labeling=:tiled)
 accumulator = CentroidSpectrumAccumulator(fit)
 flash_fit = FlashFit(profile; min_amplitude)
-settings = Settings(; threshold, min_area, overlap_area, flash_fit)
+settings = Settings(; threshold, min_area, overlap_area, overlap_method=:profile, flash_fit)
 ```
 
 Run the following for every frame using the same geometry and your chosen

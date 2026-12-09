@@ -42,19 +42,17 @@ using HGCM
     @test_throws ArgumentError Settings(threshold=15, overlap_area=10, overlap_method=:gradient, flash_fit=fit)
 
     ws = Workspace()
-    uncalibrated = Settings(threshold=15, min_area=2, overlap_area=length(image), overlap_method=:profile)
+    uncalibrated = Settings(threshold=15, min_area=2, overlap_area=length(image))
+    @test uncalibrated.overlap_method === :profile
     output = copy(expected)
     @test_throws ArgumentError centroid!(output, ws, image, uncalibrated; background=60)
     @test output == expected
     @test_throws ArgumentError foreach_detection!(_ -> error("Unexpected detection"),
                                                    ws, image, uncalibrated; background=60)
     @test isempty(centroid!(output, ws, zeros(0, 0), uncalibrated))
-    legacy = Settings(threshold=15, min_area=2, overlap_area=10)
     gradient = Settings(threshold=15, min_area=2, overlap_area=10, overlap_method=:gradient)
-    @test legacy.overlap_method === :gradient
-    @test centroid!(Detection[], ws, image, legacy; background=60) ==
-          centroid!(Detection[], ws, image, gradient; background=60)
-    @test isempty(centroid!(output, ws, fill(60.0, size(image)), legacy; background=60))
+    @test any(hit -> hit.method === :gradient, centroid!(output, ws, image, gradient; background=60))
+    @test isempty(centroid!(output, ws, fill(60.0, size(image)), gradient; background=60))
     moments = Settings(threshold=15, min_area=2, overlap_area=length(image) + 1)
     @test [hit.method for hit in centroid!(output, ws, image, moments; background=60)] ==
           [:moment, :moment]
