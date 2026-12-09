@@ -1,6 +1,7 @@
 module HGCM
 
-export Settings, Workspace, Detection, FlashFit, centroid!, foreach_detection!, clipped_background!
+export Settings, Workspace, ParallelWorkspace, Detection, FlashFit, centroid!,
+       foreach_detection!, foreach_detection_parallel!, clipped_background!
 
 include("flash_fit.jl")
 
@@ -84,6 +85,25 @@ function Workspace(; labeling::Symbol=:runs, tiles::Integer=Threads.nthreads())
 end
 
 """
+    ParallelWorkspace(; workers=Threads.nthreads(), tiles=Threads.nthreads())
+
+Reusable scratch for one frame processed by `foreach_detection_parallel!`.
+Use one callback per worker. `tiles` controls strip labeling and `workers`
+controls the number of groups of connected components finalized in parallel.
+"""
+struct ParallelWorkspace
+    labels::LabelWorkspace
+    workers::Vector{Workspace}
+end
+
+function ParallelWorkspace(; workers::Integer=Threads.nthreads(), tiles::Integer=Threads.nthreads())
+    workers > 0 || throw(ArgumentError("workers must be positive"))
+    tiles > 0 || throw(ArgumentError("tiles must be positive"))
+    return ParallelWorkspace(LabelWorkspace(Int(tiles)),
+                             [Workspace(; labeling=:stock) for _ in 1:Int(workers)])
+end
+
+"""
     clipped_background!(workspace, image::AbstractMatrix{UInt16})
 
 Median after at most five passes of clipping at three population standard
@@ -108,6 +128,9 @@ function clipped_background!(workspace::Workspace, image::AbstractMatrix{UInt16}
     center, _ = histogram_stats(hist, lo, hi)
     return center - 1
 end
+
+clipped_background!(workspace::ParallelWorkspace, image::AbstractMatrix{UInt16}) =
+    clipped_background!(first(workspace.workers), image)
 
 function histogram_stats(hist, lo, hi)
     n = 0
@@ -199,6 +222,51 @@ function foreach_detection!(emit, workspace::Workspace, image::AbstractMatrix{<:
                             settings::Settings; background::Real=0)
     validate_centroid_input(image, settings, background)
     return centroid_frame!(DetectionCallback(emit), workspace, image, settings, background)
+end
+
+"""
+    foreach_detection_parallel!(emitters, workspace::ParallelWorkspace, image, settings; background=0)
+
+Label the frame and join strip boundaries, then finalize independent connected
+components. Provide one callable per worker in a tuple or a one-based vector.
+Each callable receives a consecutive part of the usual detection sequence and
+may run concurrently with other callables. Callables can receive no hits.
+
+Keep the image and workspace available until the call returns. Give each
+callable separate mutable state or synchronize access to shared state. On
+failure, some callables may already have received detections. This call waits
+for the workers and returns `nothing` on success.
+"""
+function foreach_detection_parallel!(emitters::Union{Tuple,AbstractVector},
+                                     workspace::ParallelWorkspace, image::AbstractMatrix{<:Real},
+                                     settings::Settings; background::Real=0)
+    Base.require_one_based_indexing(emitters)
+    length(emitters) == length(workspace.workers) ||
+        throw(ArgumentError("provide one emitter per worker"))
+    validate_centroid_input(image, settings, background)
+    isempty(image) && return nothing
+
+    cut = settings.threshold + background
+    if promote_type(Float64, typeof(background)) !== Float64
+        return flood_centroid!(DetectionCallback(first(emitters)), first(workspace.workers),
+                               image, settings, cut, background)
+    end
+
+    parents, components = label_components!(workspace.labels, image, cut, background)
+    isempty(parents) && return nothing
+    workers = min(length(emitters), length(parents))
+    if workers == 1 || !(image isa StridedMatrix)
+        return finalize_components!(DetectionCallback(first(emitters)), first(workspace.workers),
+                                    image, settings, cut, background, parents, components,
+                                    eachindex(parents))
+    end
+
+    Threads.@threads :dynamic for worker in 1:workers
+        indices = strip_rows(length(parents), workers, worker)
+        finalize_components!(DetectionCallback(emitters[worker]), workspace.workers[worker],
+                             image, settings, cut, background, parents, components, indices)
+    end
+    return nothing
 end
 
 function validate_centroid_input(image, settings, background)
@@ -311,8 +379,14 @@ end
 
 function runs_centroid!(detections, workspace, labels, image, settings, cut, background)
     parents, components = label_components!(labels, image, cut, background)
+    return finalize_components!(detections, workspace, image, settings, cut, background,
+                                parents, components, eachindex(parents))
+end
+
+function finalize_components!(detections, workspace, image, settings, cut, background,
+                              parents, components, indices)
     visited_ready = false
-    @inbounds for i in eachindex(parents)
+    @inbounds for i in indices
         parents[i] == i || continue
         component = components[i]
         component.area >= settings.min_area || continue

@@ -296,6 +296,62 @@ end
     end
 end
 
+@testset "Parallel detection callbacks" begin
+    profile = [exp(-(x^2 + y^2) / 2) for x in -3:3, y in -3:3]
+    image = fill(UInt16(60), 64, 48)
+    for (x, y) in ((12, 24), (40, 11), (45, 36))
+        image[(x - 3):(x + 3), (y - 3):(y + 3)] .+= round.(UInt16, 140 .* profile)
+        image[x:(x + 6), (y - 3):(y + 3)] .+= round.(UInt16, 105 .* profile)
+    end
+    image[6:7, 5] .= 100
+    flash_fit = FlashFit(profile; min_amplitude=28)
+    profile_settings = Settings(; threshold=15, min_area=2, overlap_area=10, flash_fit)
+    gradient_settings = Settings(; threshold=15, min_area=2, overlap_area=10, overlap_method=:gradient)
+    inline = Workspace(; labeling=:tiled, tiles=4)
+    parallel = ParallelWorkspace(; workers=4, tiles=4)
+    outputs = [Detection[] for _ in 1:4]
+    emitters = [hit -> push!(output, hit) for output in outputs]
+    @test clipped_background!(parallel, image) == clipped_background!(inline, image)
+    @test_throws ArgumentError ParallelWorkspace(; workers=0)
+    @test_throws ArgumentError ParallelWorkspace(; tiles=0)
+    @test_throws ArgumentError foreach_detection_parallel!(emitters[1:2], parallel, image,
+                                                          profile_settings; background=60)
+    uncalibrated = Settings(threshold=15, min_area=2, overlap_area=10)
+    @test_throws ArgumentError foreach_detection_parallel!(emitters, parallel, image,
+                                                           uncalibrated; background=60)
+    @test all(isempty, outputs)
+    for settings in (profile_settings, gradient_settings)
+        expected = centroid!(Detection[], inline, image, settings; background=60)
+        @test any(hit -> hit.method === settings.overlap_method && hit.y == 24, expected)
+        foreach(empty!, outputs)
+        @test isnothing(foreach_detection_parallel!(emitters, parallel, image, settings; background=60))
+        @test isequal(vcat(outputs...), expected)
+        @test count(!isempty, outputs) > 1
+        single = ParallelWorkspace(; workers=1, tiles=4)
+        empty!(first(outputs))
+        foreach_detection_parallel!((first(emitters),), single, image, settings; background=60)
+        @test isequal(first(outputs), expected)
+    end
+
+    for (frame, background) in ((view(image, collect(1:64), :), 60), (image, BigFloat(60)))
+        foreach(empty!, outputs)
+        expected = centroid!(Detection[], inline, frame, profile_settings; background)
+        foreach_detection_parallel!(emitters, parallel, frame, profile_settings; background)
+        @test isequal(first(outputs), expected)
+        @test all(isempty, outputs[2:end])
+    end
+
+    foreach(empty!, outputs)
+    foreach_detection_parallel!(emitters, parallel, fill(UInt16(60), 64, 48),
+                                profile_settings; background=60)
+    @test all(isempty, outputs)
+    failing = fill(_ -> error("Stopped by callback"), 4)
+    @test_throws CompositeException foreach_detection_parallel!(failing, parallel, image,
+                                                               profile_settings; background=60)
+    foreach_detection_parallel!(emitters, parallel, image, profile_settings; background=60)
+    @test isequal(vcat(outputs...), centroid!(Detection[], inline, image, profile_settings; background=60))
+end
+
 @testset "UInt16 background" begin
     ws = Workspace()
     @test clipped_background!(ws, fill(UInt16(110), 2, 4)) == 110

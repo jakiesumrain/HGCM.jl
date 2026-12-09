@@ -58,6 +58,36 @@ call `fit(hits)` on the resulting vector. For concurrent frame calls, use a
 separate HGCM workspace and spectrum accumulator for each caller. The callers
 can share the prepared fit. See the [PBASEX usage guide](https://github.com/jakiesumrain/PBASEX-Julia/blob/c86251e438493f27f8463fe527e1d88762c8885f/docs/usage.md#pass-each-hgcm-detection-to-the-fit-as-it-is-finalized).
 
+## Fit flash profiles with private spectrum tallies
+
+Use HGCM with `ParallelWorkspace` and PBASEX with `spectrum(tallies)`.
+[HGCM PR #7](https://github.com/jakiesumrain/HGCM.jl/pull/7) ·
+[PBASEX PR #22](https://github.com/jakiesumrain/PBASEX-Julia/pull/22)
+
+Use a Julia process with multiple compute threads. After labeling strips and
+joining their boundaries, HGCM finalizes independent groups in parallel.
+Give each worker its own accumulator and share the prepared fit.
+
+```julia
+workers = Threads.nthreads()
+parallel = ParallelWorkspace(; workers)
+tallies = [CentroidSpectrumAccumulator(fit) for _ in 1:workers]
+
+function profile_spectrum!(tallies, parallel, frame, settings; background=0)
+    foreach(PBASEX.reset!, tallies)
+    foreach_detection_parallel!(tallies, parallel, frame, settings; background)
+    return PBASEX.spectrum(tallies)
+end
+
+result = profile_spectrum!(tallies, parallel, frame, settings)
+```
+
+Use the profile calibration in `settings` from the setup above. If you use
+a scalar background estimate, pass `clipped_background!(parallel, frame)`
+as `background`. Reuse the workspace and tallies after the call returns.
+Each tally receives a consecutive part of the serial sequence. The spectrum
+can differ by floating-point roundoff because PBASEX adds the partial sums.
+
 ## Measure latency across frame transitions
 
 The gradient merge grid is workspace scratch space. It clears the whole table
