@@ -452,3 +452,29 @@ end
         end
     end
 end
+
+
+@testset "Unmerged gradient warm start" begin
+    profile = [exp(-(x^2 + y^2) / (2 * 1.3^2)) for x in -4:4, y in -4:4]
+    residual = zeros(33, 33)
+    residual[12:22, 12:22] .= 140 .* HGCM.shifted_profile(profile, 0.25, -0.25)
+    @test HGCM.gradient_trial_position(residual, 68, 68, 4) == (69, 67)
+    @test HGCM.gradient_trial_position(residual, 4, 68, 4) == (4, 68)
+    masked = copy(residual)
+    masked[18, 17] = NaN
+    @test HGCM.gradient_trial_position(masked, 68, 68, 4) == (68, 67)
+
+    @test !FlashFit(profile; min_amplitude=22).gradient_warm_start
+    fit = FlashFit(profile; min_amplitude=22, gradient_warm_start=true)
+    settings = Settings(; threshold=12, min_area=2, overlap_area=8, flash_fit=fit)
+    hits = centroid!(Detection[], Workspace(), residual .+ 60, settings; background=60)
+    hit = only(hits)
+    @test (hit.x, hit.y) == (17.25, 16.75)
+    @test hit.weight ≈ 140
+
+    dim = fill(60.0, 33, 33)
+    dim[12:22, 12:22] .+= 55 .* HGCM.shifted_profile(profile, -0.5, -0.5)
+    fit = FlashFit(profile; min_amplitude=50, gradient_warm_start=true)
+    settings = Settings(; threshold=12, min_area=2, overlap_area=8, flash_fit=fit)
+    @test isempty(centroid!(Detection[], Workspace(), dim, settings; background=60))
+end

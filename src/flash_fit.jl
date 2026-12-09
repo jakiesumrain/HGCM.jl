@@ -55,7 +55,8 @@ end
 
 """
     FlashFit(profile; min_amplitude, min_separation=1.5, passes=3,
-             saturation=Inf, subpixels=4, early_seed_cutoff=true)
+             saturation=Inf, subpixels=4, early_seed_cutoff=true,
+             gradient_warm_start=false)
 
 Prepare an odd-sized, nonnegative single-flash profile indexed as `profile[x, y]`,
 with its origin at the middle pixel. The fit normalizes it to unit peak.
@@ -69,6 +70,9 @@ The fit keeps at most one center per nearest detector pixel.
 neighbors. Pixels at or above `saturation` in the supplied image are masked.
 `subpixels` sets the number of grid subdivisions per pixel on each axis.
 The fit prepares `subpixels^2` shifted kernels.
+`gradient_warm_start=true` tests a gradient-based starting position for each
+unmasked seed that reaches refinement. The fitter uses it if the profile fit
+has better gain than the integer seed and passes the separation check.
 """
 struct FlashFit{N}
     kernels::Matrix{FlashKernel}
@@ -78,10 +82,12 @@ struct FlashFit{N}
     passes::Int
     saturation::Float64
     early_seed_cutoff::Bool
+    gradient_warm_start::Bool
 
     function FlashFit(profile::AbstractMatrix{<:Real}; min_amplitude,
                       min_separation=1.5, passes::Integer=3, saturation=Inf,
-                      subpixels::Integer=4, early_seed_cutoff::Bool=true)
+                      subpixels::Integer=4, early_seed_cutoff::Bool=true,
+                      gradient_warm_start::Bool=false)
         Base.require_one_based_indexing(profile)
         all(n -> n >= 3 && isodd(n), size(profile)) ||
             throw(ArgumentError("profile dimensions must be odd and at least three"))
@@ -102,7 +108,8 @@ struct FlashFit{N}
         kernels = [FlashKernel(shifted_profile(template, dx / n, dy / n)) for dx in offsets, dy in offsets]
         trial_plans = n == 4 ? [FlashTrialPlan(kernels, x, y, step) for x in offsets, y in offsets, step in 1:2] :
                       Array{FlashTrialPlan}(undef, 0, 0, 0)
-        return new{n}(kernels, trial_plans, min_amplitude, min_separation, passes, saturation, early_seed_cutoff)
+        return new{n}(kernels, trial_plans, min_amplitude, min_separation, passes,
+                      saturation, early_seed_cutoff, gradient_warm_start)
     end
 end
 
@@ -281,13 +288,36 @@ end
     return data, product
 end
 
-function refine_flash(residual, owners, peaks, fit, qx, qy)
+function gradient_trial_position(residual, qx, qy, n)
+    x, y = qx ÷ n, qy ÷ n
+    width, height = size(residual)
+    1 < x < width && 1 < y < height || return qx, qy
+    dx = gradient_offset(residual, x, y, 1, 0, width, height)
+    dy = gradient_offset(residual, x, y, 0, 1, width, height)
+    # A derivative that encounters a masked pixel can be nonfinite.
+    shift_x = isfinite(dx) ? round(Int, n*dx) : 0
+    shift_y = isfinite(dy) ? round(Int, n*dy) : 0
+    return qx + shift_x, qy + shift_y
+end
+
+function refine_flash(residual, owners, peaks, fit, qx, qy, gradient_start=false)
     amplitude, gain = fit_flash_at(residual, fit, qx, qy)
     if gain > 0 && !is_separated(owners, peaks, fit, qx, qy)
         amplitude = gain = 0.0
     end
     best = FittedFlash(qx, qy, amplitude)
-    step = grid_size(fit) ÷ 2
+    n = grid_size(fit)
+    if gradient_start
+        x, y = gradient_trial_position(residual, qx, qy, n)
+        if (x, y) != (qx, qy)
+            trial_amplitude, trial_gain = fit_flash_at(residual, fit, x, y)
+            if trial_gain > gain && is_separated(owners, peaks, fit, x, y)
+                best = FittedFlash(x, y, trial_amplitude)
+                gain = trial_gain
+            end
+        end
+    end
+    step = n ÷ 2
     while step > 0
         cx, cy = best.qx, best.qy
         positions = trial_positions(cx, cy, step)
@@ -422,7 +452,8 @@ function fit_component!(detections, scratch, image, queue, fit, background)
             if isfinite(rank) && !flash_seed(residual, qx ÷ n, qy ÷ n)
                 continue
             end
-            peak = refine_flash(residual, owners, peaks, fit, qx, qy)
+            gradient_start = fit.gradient_warm_start && isfinite(rank)
+            peak = refine_flash(residual, owners, peaks, fit, qx, qy, gradient_start)
             peak.amplitude > 0 || continue
             push!(peaks, peak)
             owners[anchor(peak.qx, fit), anchor(peak.qy, fit)] = length(peaks)
