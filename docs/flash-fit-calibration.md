@@ -128,19 +128,35 @@ The same 500 measured frames at 50 ADU yielded 496,298 detections at
 `81df7a4` and 539,449 at `652ce1a`. The count increased by 8.7% with the
 same measured profile, frame background estimates, and grouping settings.
 
-Use the measured matrix and selected cutoffs to prepare the calibration once.
+### Compare the cutoff on measured frames
+
+Keep the profile, 2-pixel separation, and grouping settings fixed. With
+fitter revision `652ce1a`, the 60 ADU cutoff brought the central counts and
+the low-energy spectrum closer to PicassoSR.
+
+| Method | Total detections | Within 100 px of center | Median at 0.5–3 eV | Xe 4d dip |
+| --- | ---: | ---: | ---: | ---: |
+| PicassoSR | 397,104 | 124,880 | 28.3% | 20.5% |
+| Joint fit, 50 ADU | 539,449 | 203,678 | 77.1% | 21.0% |
+| Joint fit, 60 ADU | 496,814 | 167,396 | 54.9% | 20.6% |
+
+All spectra use Hansen–Law inversion with all four quadrants and symmetry
+averaging across both axes. The intensity percentages use each spectrum's
+taller Xe 4d peak as the reference.
+
+Use 60 ADU as the starting cutoff for this acquisition. The remaining
+low-energy excess and the limited recovery in the simulated pair cases
+leave the absolute center yield uncertain.
 
 ```julia
 using HGCM
 
 # profile is the measured matrix in x, y order.
-flash_fit = FlashFit(profile; min_amplitude=50.0, min_separation=2.0)
+flash_fit = FlashFit(profile; min_amplitude=60.0, min_separation=2.0)
 settings = Settings(; threshold=28, min_area=2, overlap_area=200, flash_fit)
 ```
 
-The example uses the 50 ADU cutoff and grouping settings from the recorded
-500-frame comparison. Prepare a new `FlashFit` if you change
-the template or the fit cutoffs. Reuse the prepared settings for subsequent
-frames with the same detector settings.
+Prepare a new `FlashFit` if you change the template or the fit cutoffs.
+Reuse the prepared settings for frames with the same detector settings.
 
 [Fit equations and implementation](joint-flash-profile-fitting.md)

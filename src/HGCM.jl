@@ -6,8 +6,8 @@ include("flash_fit.jl")
 
 """
 Spot selection and overlap settings. Threshold is in background-subtracted ADU.
-Supplying `flash_fit` selects profile fitting by default. Otherwise, HGCM uses
-gradient splitting. Select `overlap_method=:profile` to require a calibration.
+Profile fitting is the default overlap method. Supply `flash_fit` if the frame
+can contain a group of `overlap_area` pixels. Select `:gradient` for gradient splitting.
 Set `overlap_area` above the frame's pixel count for moments only.
 """
 struct Settings
@@ -20,7 +20,7 @@ struct Settings
 
     function Settings(; threshold, min_area=3, overlap_area, merge_radius=1.5,
                       flash_fit::Union{Nothing,FlashFit}=nothing,
-                      overlap_method::Symbol=isnothing(flash_fit) ? :gradient : :profile)
+                      overlap_method::Symbol=:profile)
         isfinite(threshold) && threshold > 0 || throw(ArgumentError("threshold must be finite and positive"))
         min_area >= 1 || throw(ArgumentError("min_area must be positive"))
         overlap_area >= min_area || throw(ArgumentError("overlap_area must be at least min_area"))
