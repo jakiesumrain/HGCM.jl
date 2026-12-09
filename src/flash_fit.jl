@@ -1,3 +1,43 @@
+const FlashTrialVector = NTuple{8,VecElement{Float64}}
+
+# Vectorize across trials while keeping separate, ordered sums for each trial.
+@inline add_trials(a, b) = Base.llvmcall("""
+    %sum = fadd <8 x double> %0, %1
+    ret <8 x double> %sum
+    """, FlashTrialVector, Tuple{FlashTrialVector,FlashTrialVector}, a, b)
+
+@inline trial_products(a, b) = Base.llvmcall("""
+    %product = fmul <8 x double> %0, %1
+    ret <8 x double> %product
+    """, FlashTrialVector, Tuple{FlashTrialVector,FlashTrialVector}, a, b)
+
+# Each tuple stores the weights of the eight trial positions at one pixel.
+struct FlashTrialPlan
+    offset_x::NTuple{8,Int}
+    offset_y::NTuple{8,Int}
+    total::NTuple{8,Float64}
+    variance::NTuple{8,Float64}
+    weights::Vector{FlashTrialVector}
+end
+
+@inline function trial_positions(cx, cy, step)
+    return ((cx-step, cy), (cx+step, cy), (cx, cy-step), (cx, cy+step),
+            (cx-step, cy-step), (cx+step, cy-step), (cx-step, cy+step), (cx+step, cy+step))
+end
+
+function FlashTrialPlan(kernels, cx, cy, step)
+    n = size(kernels, 1)
+    middle = n ÷ 2
+    positions = trial_positions(cx, cy, step)
+    dx = map(p -> fld(p[1] + middle, n), positions)
+    dy = map(p -> fld(p[2] + middle, n), positions)
+    trials = map(positions) do (x, y)
+        kernels[mod(x + middle, n) + 1, mod(y + middle, n) + 1]
+    end
+    weights = [map(kernel -> VecElement(kernel.pixels[i]), trials) for i in eachindex(kernels[1].pixels)]
+    return FlashTrialPlan(dx, dy, map(k -> k.total, trials), map(k -> k.variance, trials), weights)
+end
+
 struct FlashKernel
     pixels::Matrix{Float64}
     total::Float64
@@ -32,6 +72,7 @@ The fit prepares `subpixels^2` shifted kernels.
 """
 struct FlashFit{N}
     kernels::Matrix{FlashKernel}
+    trial_plans::Array{FlashTrialPlan,3}
     min_amplitude::Float64
     min_separation::Float64
     passes::Int
@@ -59,7 +100,9 @@ struct FlashFit{N}
         offsets = -(n ÷ 2):(n - 1 - n ÷ 2)
         template = Matrix{Float64}(profile ./ peak)
         kernels = [FlashKernel(shifted_profile(template, dx / n, dy / n)) for dx in offsets, dy in offsets]
-        return new{n}(kernels, min_amplitude, min_separation, passes, saturation, early_seed_cutoff)
+        trial_plans = n == 4 ? [FlashTrialPlan(kernels, x, y, step) for x in offsets, y in offsets, step in 1:2] :
+                      Array{FlashTrialPlan}(undef, 0, 0, 0)
+        return new{n}(kernels, trial_plans, min_amplitude, min_separation, passes, saturation, early_seed_cutoff)
     end
 end
 
@@ -191,6 +234,53 @@ function is_separated(owners, peaks, fit, qx, qy)
     return true
 end
 
+# Four subdivisions are the common live-processing grid, with steps 2 and 1.
+# The scalar scorer handles other grids and detector edges.
+@inline function score_flash_trials(residual, fit::FlashFit, cx, cy, step)
+    return map(p -> fit_flash_at(residual, fit, p...), trial_positions(cx, cy, step))
+end
+
+function score_flash_trials(residual, fit::FlashFit{4}, cx, cy, step)
+    width, height = size(residual)
+    w, h = size(@inbounds fit.kernels[1].pixels)
+    xlo = anchor(cx-step, fit) - w ÷ 2
+    ylo = anchor(cy-step, fit) - h ÷ 2
+    xhi = anchor(cx+step, fit) + w ÷ 2
+    yhi = anchor(cy+step, fit) + h ÷ 2
+    positions = trial_positions(cx, cy, step)
+    if !(4 <= cx-step && cx+step <= 4width && 4 <= cy-step && cy+step <= 4height &&
+         1 <= xlo && xhi <= width && 1 <= ylo && yhi <= height)
+        return map(p -> fit_flash_at(residual, fit, p...), positions)
+    end
+
+    plan = @inbounds fit.trial_plans[phase(cx, fit), phase(cy, fit), step]
+    left = anchor(cx, fit) - w ÷ 2 - 1
+    top = anchor(cy, fit) - h ÷ 2 - 1
+    offsets = map((dx, dy) -> dx + dy*width, plan.offset_x, plan.offset_y)
+    data, product = sum_flash_trials(residual, plan.weights, offsets, left, top, w, h)
+    return ntuple(Val(8)) do lane
+        if isfinite(data[lane].value)
+            flash_score(data[lane].value, product[lane].value, plan.total[lane], plan.variance[lane], w*h)
+        else
+            fit_flash_at(residual, fit, positions[lane]...)
+        end
+    end
+end
+
+@inline function sum_flash_trials(residual, weights, offsets, left, top, w, h)
+    width = size(residual, 1)
+    data = product = ntuple(_ -> VecElement(0.0), Val(8))
+    pixel = 0
+    @inbounds for j in 1:h, i in 1:w
+        index = (top + j - 1)*width + left + i
+        pixel += 1
+        values = map(offset -> VecElement(@inbounds residual[index + offset]), offsets)
+        data = add_trials(data, values)
+        product = add_trials(product, trial_products(weights[pixel], values))
+    end
+    return data, product
+end
+
 function refine_flash(residual, owners, peaks, fit, qx, qy)
     amplitude, gain = fit_flash_at(residual, fit, qx, qy)
     if gain > 0 && !is_separated(owners, peaks, fit, qx, qy)
@@ -200,10 +290,11 @@ function refine_flash(residual, owners, peaks, fit, qx, qy)
     step = grid_size(fit) ÷ 2
     while step > 0
         cx, cy = best.qx, best.qy
-        for (dx, dy) in ((-step, 0), (step, 0), (0, -step), (0, step),
-                         (-step, -step), (step, -step), (-step, step), (step, step))
-            x, y = cx + dx, cy + dy
-            amplitude, trial_gain = fit_flash_at(residual, fit, x, y)
+        positions = trial_positions(cx, cy, step)
+        scores = score_flash_trials(residual, fit, cx, cy, step)
+        for lane in eachindex(positions)
+            x, y = positions[lane]
+            amplitude, trial_gain = scores[lane]
             if trial_gain > gain && is_separated(owners, peaks, fit, x, y)
                 best = FittedFlash(x, y, amplitude)
                 gain = trial_gain

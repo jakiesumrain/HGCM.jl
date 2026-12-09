@@ -429,3 +429,26 @@ end
     HGCM.reset_candidate_grid!(grid, 1.5, 1024)
     @test isempty(grid.heads)
 end
+
+@testset "Batched flash scores preserve scalar scores bit for bit" begin
+    profile = [exp(-(x*x + 2y*y) / 4) for x in -4:4, y in -2:2]
+    image = [16sin(x + 2y) + 7cos(3x - y) for x in 1:25, y in 1:21]
+    masked = copy(image)
+    masked[10:12, 8:10] .= NaN
+    for subpixels in (3, 4, 5), residual in (image, masked)
+        fit = HGCM.FlashFit(profile; min_amplitude=1, subpixels)
+        steps = subpixels == 3 ? (1,) : (1, 2)
+        # Include every subpixel phase, all image corners, and masked pixels.
+        for x in (1, 2, 10, 11, 24, 25), y in (1, 2, 8, 9, 20, 21),
+            dx in 0:subpixels-1, dy in 0:subpixels-1, step in steps
+            cx = subpixels*x + dx
+            cy = subpixels*y + dy
+            expected = map(HGCM.trial_positions(cx, cy, step)) do (qx, qy)
+                HGCM.fit_flash_at(residual, fit, qx, qy)
+            end
+            actual = HGCM.score_flash_trials(residual, fit, cx, cy, step)
+            @test map(pair -> map(x -> reinterpret(UInt64, x), pair), actual) ==
+                  map(pair -> map(x -> reinterpret(UInt64, x), pair), expected)
+        end
+    end
+end
