@@ -72,9 +72,9 @@ groups in parallel, use `foreach_detection_parallel!` with a
 | `threshold` (required) | A pixel joins a spot when its intensity is strictly above background plus this value. |
 | `min_area` (default 3 pixels) | Minimum number of above-threshold pixels in a spot. Pixels connect along an edge or a corner. |
 | `overlap_area` (required) | Minimum spot area for overlap handling. Smaller retained spots yield one intensity-weighted center. Must be at least the minimum area. |
-| `overlap_method` (default `:profile`) | Fits overlapping flash profiles. Select `:gradient` for gradient splitting. |
-| `merge_radius` (default 1.5 pixels) | Merge gradient candidates within a spot when their distance is below this radius. A radius of zero disables merging. |
-| `flash_fit` | Supply a prepared `FlashFit` for `:profile` whenever `overlap_area` is at most the number of pixels in the frame. |
+| `overlap_method` (default `:profile`) | Chooses how HGCM handles overlap groups. Select `:gradient` for gradient splitting or `:joint_profile` for a shared fit seeded by the full gradient scan. |
+| `merge_radius` (default 1.5 pixels) | Merge gradient candidates within a spot in `:gradient` and `:joint_profile`. A radius of zero disables merging. |
+| `flash_fit` | Supply a prepared `FlashFit` for `:profile` or `:joint_profile` whenever `overlap_area` is at most the number of pixels in the frame. |
 
 Set `overlap_area=length(frame) + 1` for intensity-weighted centroids only.
 To reproduce an earlier gradient run, add `overlap_method=:gradient` to its
@@ -142,10 +142,12 @@ copies the detections it keeps. To write detections as you go, consume `hits`
 inside the loop before the next call. Use threshold and fit settings from your
 detector calibration.
 
-### Configure the seed search
+### Configure the residual-peak search
+
+These options apply to the `:profile` initial fit.
 
 - `gradient_warm_start=true` tests an additional starting position for each
-  eligible unmasked seed in profile fitting. HGCM estimates the position from
+  eligible unmasked seed. HGCM estimates the position from
   the gradient of the current residual and rounds it to the subpixel grid.
   The profile fitter starts there if the proposal improves the fit and meets
   the minimum-separation rule. The default is `false`.
@@ -176,6 +178,36 @@ See [estimate a calibration from measured frames](docs/flash-fit-calibration.md)
 to build the profile and choose the fit cutoffs. See [joint flash-profile
 fitting](docs/joint-flash-profile-fitting.md) for the fit equations and search
 procedure.
+
+### Choose the initial fit and optional pair test
+
+The `overlap_method` keyword in `Settings` chooses how to find and fit the
+initial candidates in each eligible group. The `split_min_rms_gain` keyword
+in `FlashFit` independently controls whether to test a fitted spot for a
+hidden second flash.
+
+| Initial fit | Split cutoff | What runs |
+| --- | --- | --- |
+| `:profile` | `Inf` | Fit and subtract residual peaks in successive passes. This is the default. |
+| `:profile` | Finite, such as `4.0` | Fit residual peaks, then test one profile against two at each fitted spot. |
+| `:joint_profile` | `Inf` | Seed from the full gradient scan and fit the candidates on the same pixels with a shared background. |
+| `:joint_profile` | Finite, such as `4.0` | Fit from gradient seeds, test for hidden pairs, then refit the group amplitudes if a split is accepted. |
+
+The following example adds the pair test to the default residual-peak fitter.
+
+```julia
+flash_fit = FlashFit(profile; min_amplitude=60.0, min_separation=2.0,
+                     early_seed_cutoff=true, split_min_rms_gain=4.0)
+settings = Settings(; threshold=28, min_area=2, overlap_area=200,
+                     overlap_method=:profile, flash_fit)
+```
+
+Use a finite cutoff in the frame's intensity units to enable the pair test.
+The cutoff applies to the square root of the decrease in squared error per
+visible pixel. Both fitted flashes must also pass `min_amplitude` and meet
+`min_separation`. Calibrate all three cutoffs on known overlaps before using
+the results for quantitative spectra.
+[Fitting procedure and split score](docs/joint-flash-profile-fitting.md#test-one-flash-versus-two).
 
 ## Develop
 

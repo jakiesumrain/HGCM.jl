@@ -6,7 +6,8 @@ or pass the full list to another function. Use `foreach_detection!` when a
 histogram or spectrum accumulator can consume each detection as it arrives.
 
 HGCM joins connected groups across tile boundaries before emitting detections.
-For an overlap group, it completes profile fitting or gradient merging first. Callback
+HGCM finishes each overlap group, including any enabled pair test, before
+it emits a detection. Callback
 calls run in serial detection order. Keep the frame and workspace unchanged
 inside the callback. If the callback throws, the call stops and the consumer
 may already contain earlier detections from that frame.
@@ -37,6 +38,14 @@ accumulator = CentroidSpectrumAccumulator(fit)
 flash_fit = FlashFit(profile; min_amplitude)
 settings = Settings(; threshold, min_area, overlap_area, overlap_method=:profile, flash_fit)
 ```
+
+The example uses the default residual-peak fit and skips the one-versus-two
+test. To run the pair test, set a finite `split_min_rms_gain` in `FlashFit`.
+To start the fit from a full gradient scan, set `overlap_method=:joint_profile`
+in `Settings`. These options can be enabled independently. The callback and
+accumulator calls are the same for either initial fit and pair-test setting.
+Include the selected fitting mode in live latency measurements.
+[Profile-fitting options](../README.md#choose-the-initial-fit-and-optional-pair-test)
 
 Run the following for every frame using the same geometry and your chosen
 HGCM `settings`. The example assumes you already subtracted the per-pixel dark

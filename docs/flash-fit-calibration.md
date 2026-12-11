@@ -163,4 +163,27 @@ settings = Settings(; threshold=28, min_area=2, overlap_area=200, flash_fit)
 Prepare a new `FlashFit` if you change the template or the fit cutoffs.
 Reuse the prepared settings for frames with the same detector settings.
 
+### Compare the pair test with the early seed cutoff
+
+The initial fit and the pair test are independent choices. To measure the
+effect of splitting, keep `overlap_method` and the other fit settings fixed
+while changing `split_min_rms_gain`. The earlier 60 ADU example uses
+`early_seed_cutoff=false`. The comparison below uses `early_seed_cutoff=true`.
+
+Both runs used the default `:profile` fitter on the same 500 frames, with
+gradient warm start off and the same 60 ADU amplitude cutoff and 2-pixel
+minimum separation. Centroiding timings use frames and scalar backgrounds
+already in memory, with four Julia threads and eight labeling strips.
+
+| Pair-test setting | Detections | Median centroiding time | Median signal at 0.5–3 eV |
+| --- | ---: | ---: | ---: |
+| `split_min_rms_gain=Inf` | 456,202 | 8.4 ms/frame | 36.5% |
+| `split_min_rms_gain=4.0` | 516,047 | 25.2 ms/frame | 64.3% |
+
+Both spectra use Hansen–Law inversion with all four quadrants and symmetry
+averaging across both axes. The archived PicassoSR spectrum gives 28.3% in
+the same band. Each spectrum uses its own taller Xe 4d peak as the intensity
+reference. The extra detections and low-energy signal measure the effect of
+the pair test on this run. Use known overlaps to assess its detection accuracy.
+
 [Fit equations and implementation](joint-flash-profile-fitting.md)
