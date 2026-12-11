@@ -67,6 +67,87 @@ using HGCM
     end
 end
 
+@testset "One-versus-two flash fitting" begin
+    profile = [exp(-(x^2 + y^2) / (2 * 1.3^2)) for x in -4:4, y in -4:4]
+    single = fill(60.0, 34, 29)
+    single[12:20, 11:19] .+= 145 .* profile
+    pair = copy(single)
+    pair[14:22, 11:19] .+= 90 .* profile
+    @test count(i -> pair[i] > 75 && HGCM.flash_seed(pair, Tuple(i)...),
+                CartesianIndices(pair)) == 1
+
+    settings(gain; overlap_method=:profile) = Settings(; threshold=15, min_area=2, overlap_area=9,
+        overlap_method,
+        flash_fit=FlashFit(profile; min_amplitude=46, min_separation=1.5,
+                           split_min_rms_gain=gain))
+    workspace = Workspace()
+    hits = Detection[]
+    @test length(centroid!(hits, workspace, pair, settings(Inf); background=60)) == 1
+    @test length(centroid!(hits, workspace, pair, settings(100); background=60)) == 1
+    prototype = settings(4)
+    @test length(centroid!(hits, workspace, pair, prototype; background=60)) == 2
+    sorted = sort(hits; by=hit -> hit.x)
+    @test getproperty.(sorted, :x) == [16.0, 18.0]
+    @test getproperty.(sorted, :y) == [15.0, 15.0]
+    @test getproperty.(sorted, :weight) ≈ [145.0, 90.0]
+    @test all(hit -> hit.method === :profile && hit.area == sorted[1].area, sorted)
+    streamed = Detection[]
+    foreach_detection!(hit -> push!(streamed, hit), workspace, pair, prototype; background=60)
+    @test streamed == hits
+    @test length(centroid!(hits, workspace, single, prototype; background=60)) == 1
+    @test isempty(centroid!(hits, workspace, fill(60.0, size(pair)), prototype; background=60))
+    @test_throws ArgumentError FlashFit(profile; min_amplitude=46, split_min_rms_gain=0)
+
+    joint = settings(Inf; overlap_method=:joint_profile)
+    @test length(centroid!(hits, workspace, pair, joint; background=60)) == 1
+    joint_split = settings(4; overlap_method=:joint_profile)
+    @test length(centroid!(hits, workspace, pair, joint_split; background=60)) == 2
+    joint_hits = sort(hits; by=hit -> hit.x)
+    @test getproperty.(joint_hits, :x) == [16.0, 18.0]
+    @test getproperty.(joint_hits, :weight) ≈ [145.0, 90.0] atol=0.05
+end
+
+@testset "Joint fitting from gradient candidates" begin
+    profile = [exp(-(x^2 + y^2) / (2 * 1.3^2)) for x in -4:4, y in -4:4]
+    image = fill(73.0, 40, 32)
+    expected_x = [12.0, 16.0, 20.0]
+    expected_amplitudes = [160.0, 130.0, 110.0]
+    for (x, amplitude) in zip(Int.(expected_x), expected_amplitudes)
+        image[x-4:x+4, 10:18] .+= amplitude .* profile
+    end
+    # Insert a sharp extra peak in the same group with too little flash-shaped
+    # light. The unmodeled constant offset is shared by the three real flashes.
+    image[16, 11] += 40
+    gradient = Settings(threshold=28, min_area=2, overlap_area=9, overlap_method=:gradient)
+    seeds = centroid!(Detection[], Workspace(), image, gradient; background=60)
+    @test length(seeds) == 4
+    @test all(hit -> hit.area == seeds[1].area, seeds)
+
+    fit = FlashFit(profile; min_amplitude=46)
+    joint = Settings(threshold=28, min_area=2, overlap_area=9, overlap_method=:joint_profile,
+                     flash_fit=fit)
+    expected_order = centroid!(Detection[], Workspace(), image, joint; background=60)
+    hits = sort(expected_order; by=hit -> hit.x)
+    @test getproperty.(hits, :x) == expected_x
+    @test getproperty.(hits, :y) == fill(14.0, 3)
+    @test getproperty.(hits, :weight) ≈ expected_amplitudes atol=1
+    @test all(hit -> hit.method === :profile && hit.area == seeds[1].area, hits)
+    broad = [60 + 100*exp(-((x-18)^2 + (y-16)^2)/(2*7^2)) for x in 1:40, y in 1:32]
+    @test length(centroid!(Detection[], Workspace(), broad, gradient; background=60)) == 1
+    @test isempty(centroid!(Detection[], Workspace(), broad, joint; background=60))
+
+    for labeling in (:runs, :stock, :tiled)
+        ws = Workspace(; labeling, tiles=3)
+        streamed = Detection[]
+        foreach_detection!(hit -> push!(streamed, hit), ws, image, joint; background=60)
+        @test streamed == expected_order
+        @test isempty(centroid!(streamed, ws, fill(60.0, size(image)), joint; background=60))
+    end
+
+    required = Settings(threshold=28, min_area=2, overlap_area=9, overlap_method=:joint_profile)
+    @test_throws ArgumentError centroid!(Detection[], Workspace(), image, required; background=60)
+end
+
 @testset "Configurable flash-fit subpixel grid" begin
     profile = [exp(-(x^2 + y^2) / 2) for x in -3:3, y in -3:3]
     shifted = HGCM.shifted_profile(profile, 3/8, 0.0)

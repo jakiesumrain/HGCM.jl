@@ -4,11 +4,14 @@ export Settings, Workspace, ParallelWorkspace, Detection, FlashFit, centroid!,
        foreach_detection!, foreach_detection_parallel!, clipped_background!
 
 include("flash_fit.jl")
+include("flash_split.jl")
+include("flash_joint.jl")
 
 """
 Spot selection and overlap settings. Threshold is in background-subtracted ADU.
 Profile fitting is the default overlap method. Supply `flash_fit` if the frame
-can contain a group of `overlap_area` pixels. Select `:gradient` for gradient splitting.
+can contain a group of `overlap_area` pixels. Select `:gradient` for gradient splitting
+or `:joint_profile` to seed a shared profile fit with the gradient scan.
 Set `overlap_area` above the frame's pixel count for moments only.
 """
 struct Settings
@@ -26,10 +29,10 @@ struct Settings
         min_area >= 1 || throw(ArgumentError("min_area must be positive"))
         overlap_area >= min_area || throw(ArgumentError("overlap_area must be at least min_area"))
         isfinite(merge_radius) && merge_radius >= 0 || throw(ArgumentError("merge_radius must be finite and nonnegative"))
-        overlap_method in (:profile, :gradient) ||
-            throw(ArgumentError("overlap_method must be :profile or :gradient"))
+        overlap_method in (:profile, :gradient, :joint_profile) ||
+            throw(ArgumentError("overlap_method must be :profile, :gradient or :joint_profile"))
         overlap_method === :gradient && flash_fit !== nothing &&
-            throw(ArgumentError("flash_fit applies only to overlap_method=:profile"))
+            throw(ArgumentError("flash_fit requires :profile or :joint_profile"))
         new(threshold, min_area, overlap_area, merge_radius, overlap_method, flash_fit)
     end
 end
@@ -272,7 +275,7 @@ end
 function validate_centroid_input(image, settings, background)
     Base.require_one_based_indexing(image)
     isfinite(background) || throw(ArgumentError("background must be finite"))
-    if settings.overlap_method === :profile && settings.flash_fit === nothing &&
+    if settings.overlap_method !== :gradient && settings.flash_fit === nothing &&
        settings.overlap_area <= length(image)
         throw(ArgumentError("provide flash_fit for profile fitting, choose overlap_method=:gradient, or set overlap_area above length(image)"))
     end
@@ -330,8 +333,38 @@ function trace_component!(workspace, image, index, cut, background)
     return weight, mx, my, peak
 end
 
-function append_traced!(detections, workspace, image, settings, background, weight, mx, my, peak)
+function gradient_candidates!(workspace, image, background, merge_radius; saturation=nothing)
     queue, candidates = workspace.queue, workspace.candidates
+    area = length(queue)
+    width, height = size(image)
+    empty!(candidates)
+    grid = workspace.candidate_grid
+    reset_candidate_grid!(grid, merge_radius, max(width, height))
+    @inbounds for current in queue
+        y, x = divrem(current - 1, width)
+        y += 1
+        x += 1
+        value = image[x, y]
+        saturation !== nothing && value >= saturation && continue
+        if 1 < x < width && 1 < y < height
+            axis_peak(image[x - 1, y], value, image[x + 1, y]) || continue
+            axis_peak(image[x, y - 1], value, image[x, y + 1]) || continue
+        else
+            # Joint fitting can use the visible part of a flash at an edge.
+            saturation !== nothing && flash_seed(image, x, y) || continue
+        end
+        sx = 1 < x < width ? gradient_offset(image, x, y, 1, 0, width, height) : 0.0
+        sy = 1 < y < height ? gradient_offset(image, x, y, 0, 1, width, height) : 0.0
+        saturation !== nothing && !(isfinite(sx) && isfinite(sy)) && continue
+        peak_value = Float64(value) - background
+        merge_candidate!(candidates, grid, Detection(x + sx, y + sy, peak_value, :gradient, area),
+                         merge_radius)
+    end
+    return candidates
+end
+
+function append_traced!(detections, workspace, image, settings, background, weight, mx, my, peak)
+    queue = workspace.queue
     area = length(queue)
     if area >= settings.overlap_area
         if settings.overlap_method === :profile
@@ -339,24 +372,15 @@ function append_traced!(detections, workspace, image, settings, background, weig
                            settings.flash_fit::FlashFit, background)
             return nothing
         end
-        width, height = size(image)
-        empty!(candidates)
-        grid = workspace.candidate_grid
-        reset_candidate_grid!(grid, settings.merge_radius, max(width, height))
-        @inbounds for current in queue
-            y, x = divrem(current - 1, width)
-            y += 1
-            x += 1
-            1 < x < width && 1 < y < height || continue
-            value = image[x, y]
-            axis_peak(image[x - 1, y], value, image[x + 1, y]) || continue
-            axis_peak(image[x, y - 1], value, image[x, y + 1]) || continue
-            sx = gradient_offset(image, x, y, 1, 0, width, height)
-            sy = gradient_offset(image, x, y, 0, 1, width, height)
-            peak_value = Float64(value) - background
-            merge_candidate!(candidates, grid, Detection(x + sx, y + sy, peak_value, :gradient, area),
-                             settings.merge_radius)
+        if settings.overlap_method === :joint_profile
+            fit = settings.flash_fit::FlashFit
+            candidates = gradient_candidates!(workspace, image, background, settings.merge_radius;
+                                              saturation=fit.saturation)
+            fit_component!(detections, workspace.flash_fit_workspace, image, queue, fit, background;
+                           gradient_seeds=candidates, cut=settings.threshold + background)
+            return nothing
         end
+        candidates = gradient_candidates!(workspace, image, background, settings.merge_radius)
         if !isempty(candidates)
             append!(detections, candidates)
             return nothing

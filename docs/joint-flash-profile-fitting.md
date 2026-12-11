@@ -2,7 +2,10 @@
 
 HGCM estimates several flash centers in one connected group by fitting shifted copies of a measured flash profile.
 Each copy has its own position and amplitude. The fitted copies share one residual image.
-HGCM updates one copy at a time.
+
+The default `:profile` mode finds candidates on the residual image and refines them one at a time.
+Select `:joint_profile` to start from a full gradient scan and fit all candidates with a shared background.
+Either mode can run a separate one-versus-two test on the fitted spots.
 
 ## Select the groups to fit
 
@@ -21,11 +24,12 @@ Let $G$ denote a group and $n_G=|G|$ its area in pixels.
 | --- | --- |
 | $n_G < \texttt{min\_area}$ | HGCM discards the group. |
 | $\texttt{min\_area} \le n_G < \texttt{overlap\_area}$ | HGCM returns one intensity-weighted centroid. |
-| $n_G \ge \texttt{overlap\_area}$ and `overlap_method=:profile` | HGCM uses the supplied `FlashFit`. The group can yield zero or more centers. |
+| $n_G \ge \texttt{overlap\_area}$ and `overlap_method=:profile` | HGCM fits residual peaks with the supplied `FlashFit`. The group can yield zero or more centers. |
+| $n_G \ge \texttt{overlap\_area}$ and `overlap_method=:joint_profile` | HGCM seeds a shared profile fit with the gradient scan. The group can yield zero or more centers. |
 | $n_G \ge \texttt{overlap\_area}$ and `overlap_method=:gradient` | HGCM uses its gradient method. |
 
-Profile fitting is the default overlap method. Select `overlap_method=:gradient` for gradient splitting.
-In profile mode, supply a `FlashFit` when `overlap_area` is at most the frame's pixel count.
+The default overlap method is `:profile`.
+Both profile modes require a `FlashFit` when `overlap_area` is at most the frame's pixel count.
 HGCM checks this requirement before it alters the output vector or calls the callback.
 Set `overlap_area=length(frame) + 1` to use intensity-weighted centroids for all retained groups.
 
@@ -40,7 +44,7 @@ See `append_traced!` in [the centroiding code](../src/HGCM.jl).
 
 ## Prepare the flash profile
 
-Use `FlashFit(profile; min_amplitude, min_separation=1.5, passes=3, saturation=Inf, subpixels=4, early_seed_cutoff=true)`.
+Use `FlashFit(profile; min_amplitude)` to prepare the template with the default fitting options.
 Supply an odd-sized, finite, nonnegative matrix in `profile[x, y]` order.
 Each dimension must contain at least three pixels. Put the reference center on the middle pixel.
 HGCM requires at least one positive profile value.
@@ -229,6 +233,8 @@ Adding a uniform offset to all four data values changes $b^{\star}$ by the same 
 
 ## Find and refine the flash positions
 
+In `:profile` mode, HGCM searches the current residual at the start of each pass.
+
 ### Find new candidates
 
 HGCM scans the original above-threshold pixels in the group on each pass.
@@ -363,9 +369,10 @@ Weak residual seeds, the finite search, masking, and the separation rule can als
 
 ## Finish the group and return detections
 
-Each pass searches for seeds, inserts accepted flashes, and refits the accepted list.
+In `:profile` mode, each pass searches for seeds, inserts accepted flashes, and refits the accepted list.
 `passes` sets the maximum number of passes. An empty seed list ends the search early.
-HGCM then performs one final refit. Only flashes with positive fitted amplitudes produce detections.
+HGCM then performs one final refit. In either profile mode, if the optional pair test is enabled,
+HGCM completes it before returning detections for the group.
 
 HGCM converts the local grid coordinates to one-based frame coordinates.
 For a residual box that starts at $(x_{\min},y_{\min})$, the reported center is
@@ -382,6 +389,41 @@ For a count histogram, each accepted detection contributes one count at its repo
 Both `centroid!` and `foreach_detection!` emit the final fitted detections in the same order.
 See `refit_flashes!` and `fit_component!`. [Julia implementation](../src/flash_fit.jl)
 
+## Fit candidates from the full gradient scan
+
+With `overlap_method=:joint_profile`, HGCM collects gradient candidates once per group.
+`merge_radius` controls candidate merging in that scan. HGCM fits the sum of the
+candidate profiles and a shared constant background to the same pixels.
+It excludes saturated pixels and above-threshold pixels that belong to other groups.
+
+At fixed positions, HGCM updates the amplitudes by nonnegative least squares on a shared residual.
+It alternates those amplitude sweeps with subpixel position refinement for up to `passes` rounds.
+Before accepting each flash, it also checks the amplitude above a local background.
+This helps reject gradient peaks on broad pedestals.
+The `early_seed_cutoff` and `gradient_warm_start` options apply to the default residual-peak search.
+[Gradient-seeded profile fitting code](../src/flash_joint.jl)
+
+## Test one flash versus two
+
+Set `split_min_rms_gain` to a finite positive value to run the pair test after either initial fit.
+The default, `Inf`, skips it. HGCM tests each originally fitted spot once.
+It adds that spot back into the residual and keeps the other fitted spots subtracted.
+HGCM compares one profile with two on the same visible pixels, fitting a constant background for each model.
+At each trial pair of positions, it solves the two amplitudes together.
+
+Let $M$ be the number of visible pixels in the comparison patch, and let
+$\mathrm{SSE}_1$ and $\mathrm{SSE}_2$ be the sums of squared pixel residuals.
+HGCM accepts a pair only if
+
+$$
+\sqrt{\frac{\mathrm{SSE}_1-\mathrm{SSE}_2}{M}} \ge \texttt{split\_min\_rms\_gain}.
+$$
+
+Both fitted amplitudes must reach `min_amplitude`. The pair must meet `min_separation` and
+respect the separation from other fitted centers. HGCM reports an accepted pair as two detections.
+In `:joint_profile` mode, it solves the group's amplitudes again after accepting any splits.
+[Pair fitting code](../src/flash_split.jl)
+
 ## Calibrate and validate the fit
 
 Use known overlaps to select `min_amplitude` and `min_separation`.
@@ -391,13 +433,16 @@ Measure recall, false detections, count bias, and position error by separation a
 
 | Option | Effect |
 | --- | --- |
-| `min_amplitude` | Minimum fitted peak amplitude after refinement. Also applies at unmasked seeds by default. |
+| `min_amplitude` | Minimum fitted peak amplitude after refinement. In `:profile` mode, it also applies at unmasked seeds by default. |
 | `early_seed_cutoff` | Apply the amplitude cutoff at unmasked seeds when `true` (default). Set to `false` to apply it only after refinement. |
 | `min_separation` | Sets the minimum center distance within a group. Default is 1.5 pixels. The anchor rule applies separately. |
-| `passes` | Sets the maximum number of seed-search rounds. Default is 3. Each round can reveal residual peaks after subtraction. |
+| `passes` | Bounds seed-search rounds in `:profile` and position-refinement rounds in `:joint_profile`. Default is 3. |
 | `subpixels` | Sets the positive integer number of grid subdivisions per pixel along each axis. Default is 4. Kernel storage grows as $N^2$. |
 | `saturation` | Masks pixels at or above the supplied value during profile fitting. Default is `Inf`. Group labeling still uses the supplied image. |
-| `overlap_area` | Selects which groups enter the profile fitter. `merge_radius` applies to gradient candidates. |
+| `overlap_area` | Selects which groups enter overlap handling. |
+| `overlap_method` | Chooses the initial fit. Default is `:profile`. |
+| `merge_radius` | Merges gradient candidates in `:gradient` and `:joint_profile`. Default is 1.5 pixels. |
+| `split_min_rms_gain` | Sets the minimum score for the optional pair test after either profile fit. Default is `Inf`, which skips the test. |
 
 Use the same centering, inversion, and normalization to compare energy spectra.
 Agreement between spectra measures agreement between methods. Known flash positions and counts provide the reference for accuracy.

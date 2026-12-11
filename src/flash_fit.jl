@@ -56,7 +56,7 @@ end
 """
     FlashFit(profile; min_amplitude, min_separation=1.5, passes=3,
              saturation=Inf, subpixels=4, early_seed_cutoff=true,
-             gradient_warm_start=false)
+             gradient_warm_start=false, split_min_rms_gain=Inf)
 
 Prepare an odd-sized, nonnegative single-flash profile indexed as `profile[x, y]`,
 with its origin at the middle pixel. The fit normalizes it to unit peak.
@@ -67,12 +67,16 @@ always use the final cutoff.
 `min_separation` is the minimum distance between fitted centers in one group.
 The fit keeps at most one center per nearest detector pixel.
 `passes` bounds the rounds of finding residual peaks and refitting their
-neighbors. Pixels at or above `saturation` in the supplied image are masked.
+neighbors in `:profile`, or refining positions in `:joint_profile`.
+Pixels at or above `saturation` in the supplied image are masked.
 `subpixels` sets the number of grid subdivisions per pixel on each axis.
 The fit prepares `subpixels^2` shifted kernels.
 `gradient_warm_start=true` tests a gradient-based starting position for each
 unmasked seed that reaches refinement. The fitter uses it if the profile fit
 has better gain than the integer seed and passes the separation check.
+`split_min_rms_gain` enables an experimental one-versus-two flash test.
+It is the minimum square root of the squared-error reduction per visible
+pixel, in the same units as the image. The default `Inf` disables the test.
 """
 struct FlashFit{N}
     kernels::Matrix{FlashKernel}
@@ -83,11 +87,12 @@ struct FlashFit{N}
     saturation::Float64
     early_seed_cutoff::Bool
     gradient_warm_start::Bool
+    split_min_rms_gain::Float64
 
     function FlashFit(profile::AbstractMatrix{<:Real}; min_amplitude,
                       min_separation=1.5, passes::Integer=3, saturation=Inf,
                       subpixels::Integer=4, early_seed_cutoff::Bool=true,
-                      gradient_warm_start::Bool=false)
+                      gradient_warm_start::Bool=false, split_min_rms_gain=Inf)
         Base.require_one_based_indexing(profile)
         all(n -> n >= 3 && isodd(n), size(profile)) ||
             throw(ArgumentError("profile dimensions must be odd and at least three"))
@@ -102,6 +107,7 @@ struct FlashFit{N}
         passes >= 1 || throw(ArgumentError("passes must be positive"))
         saturation > 0 || throw(ArgumentError("saturation must be positive"))
         subpixels >= 1 || throw(ArgumentError("subpixels must be positive"))
+        split_min_rms_gain > 0 || throw(ArgumentError("split_min_rms_gain must be positive"))
         n = Int(subpixels)
         offsets = -(n ÷ 2):(n - 1 - n ÷ 2)
         template = Matrix{Float64}(profile ./ peak)
@@ -109,7 +115,7 @@ struct FlashFit{N}
         trial_plans = n == 4 ? [FlashTrialPlan(kernels, x, y, step) for x in offsets, y in offsets, step in 1:2] :
                       Array{FlashTrialPlan}(undef, 0, 0, 0)
         return new{n}(kernels, trial_plans, min_amplitude, min_separation, passes,
-                      saturation, early_seed_cutoff, gradient_warm_start)
+                      saturation, early_seed_cutoff, gradient_warm_start, split_min_rms_gain)
     end
 end
 
@@ -141,10 +147,12 @@ struct FlashFitWorkspace
     peaks::Vector{FittedFlash}
     seeds::Vector{Tuple{Float64,Int,Int}}
     plateau::Vector{CartesianIndex{2}}
+    members::Vector{Bool}
 end
 
 FlashFitWorkspace() =
-    FlashFitWorkspace(Float64[], Int[], FittedFlash[], Tuple{Float64,Int,Int}[], CartesianIndex{2}[])
+    FlashFitWorkspace(Float64[], Int[], FittedFlash[], Tuple{Float64,Int,Int}[],
+                      CartesianIndex{2}[], Bool[])
 
 function fit_image_buffer!(buffer, width, height)
     n = width * height
@@ -396,7 +404,8 @@ function refit_flashes!(residual, owners, peaks, fit)
     return nothing
 end
 
-function fit_component!(detections, scratch, image, queue, fit, background)
+function fit_component!(detections, scratch, image, queue, fit, background;
+                        gradient_seeds=nothing, cut=Inf)
     points = CartesianIndices(image)
     first_point = points[first(queue)]
     xlo = xhi = first_point[1]
@@ -413,8 +422,17 @@ function fit_component!(detections, scratch, image, queue, fit, background)
     residual = fit_image_buffer!(scratch.residual, width, height)
     owners = fit_image_buffer!(scratch.owners, width, height)
     fill!(owners, 0)
-    peaks, seeds = empty!(scratch.peaks), scratch.seeds
+    peaks = empty!(scratch.peaks)
     n = grid_size(fit)
+    origin = CartesianIndex(xlo-1, ylo-1)
+    members = nothing
+    if gradient_seeds !== nothing || isfinite(fit.split_min_rms_gain)
+        members = fit_image_buffer!(scratch.members, width, height)
+        fill!(members, false)
+        for index in queue
+            members[points[index] - origin] = true
+        end
+    end
     clipped = false
     for y in ylo:yhi, x in xlo:xhi
         value = image[x, y]
@@ -423,20 +441,49 @@ function fit_component!(detections, scratch, image, queue, fit, background)
             residual[i, j] = NaN
             owners[i, j] = -1
             clipped = true
+        elseif gradient_seeds !== nothing && value > cut && !members[i, j]
+            # The fit uses the current component and surrounding pixels below
+            # the threshold. A neighboring component supplies its own spots.
+            residual[i, j] = NaN
         else
             residual[i, j] = Float64(value) - background
         end
     end
+    if gradient_seeds === nothing
+        fit_residual_flashes!(residual, owners, peaks, fit, scratch, queue, points, origin, clipped)
+    else
+        fit_gradient_flashes!(residual, owners, peaks, members, fit, scratch,
+                              queue, points, origin, gradient_seeds, clipped)
+    end
+    if isfinite(fit.split_min_rms_gain) && !isempty(peaks)
+        original_count = length(peaks)
+        split_flashes!(residual, owners, peaks, members, fit)
+        if gradient_seeds !== nothing && length(peaks) > original_count
+            total, visible = joint_residual_stats(residual)
+            total = fit_joint_amplitudes!(residual, owners, peaks, fit, total, visible)
+            prune_joint_flashes!(residual, owners, peaks, fit, total, visible)
+        end
+    end
+    for peak in peaks
+        peak.amplitude > 0 || continue
+        push!(detections, Detection(xlo-1 + peak.qx/n, ylo-1 + peak.qy/n,
+                                    peak.amplitude, :profile, length(queue)))
+    end
+    return nothing
+end
+
+function fit_residual_flashes!(residual, owners, peaks, fit, scratch,
+                               queue, points, origin, clipped)
+    seeds = scratch.seeds
+    n = grid_size(fit)
     for pass in 1:fit.passes
         empty!(seeds)
         if pass == 1 && clipped
-            seed_clipped_regions!(seeds, scratch.plateau, owners, queue, points,
-                                  CartesianIndex(xlo-1, ylo-1), n)
+            seed_clipped_regions!(seeds, scratch.plateau, owners, queue, points, origin, n)
             fill!(owners, 0)
         end
         @inbounds for index in queue
-            px, py = Tuple(points[index])
-            x, y = px-xlo+1, py-ylo+1
+            x, y = Tuple(points[index] - origin)
             flash_seed(residual, x, y) || continue
             amplitude, gain = fit_flash_at(residual, fit, n*x, n*y)
             gain > 0 || continue
@@ -462,10 +509,5 @@ function fit_component!(detections, scratch, image, queue, fit, background)
         refit_flashes!(residual, owners, peaks, fit)
     end
     refit_flashes!(residual, owners, peaks, fit)
-    for peak in peaks
-        peak.amplitude > 0 || continue
-        push!(detections, Detection(xlo-1 + peak.qx/n, ylo-1 + peak.qy/n,
-                                    peak.amplitude, :profile, length(queue)))
-    end
     return nothing
 end
