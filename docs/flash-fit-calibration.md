@@ -186,4 +186,7 @@ the same band. Each spectrum uses its own taller Xe 4d peak as the intensity
 reference. The extra detections and low-energy signal measure the effect of
 the pair test on this run. Use known overlaps to assess its detection accuracy.
 
+See the [`1705_1ms_ele` overlap-area sweep](parameter-selection.md#profile-fitting-on-1705_1ms_ele)
+for how the minimum group size affected the Xe 4d doublet with the early seed cutoff.
+
 [Fit equations and implementation](joint-flash-profile-fitting.md)

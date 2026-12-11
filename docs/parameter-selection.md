@@ -95,3 +95,44 @@ the median low-energy signal was 104.3% versus 19.9%.
 Both spectra used one-pixel histogram bins, the same detector center, a 90°
 counterclockwise rotation, and Hansen–Law inversion with all four quadrants
 and no symmetry axis. The energy scale was 0.00071650804 eV per pixel squared.
+
+## Profile fitting on `1705_1ms_ele`
+
+With `overlap_method=:profile`, `overlap_area` sets the minimum group size
+that enters the profile fitter. Smaller retained groups yield one
+intensity-weighted center. After the fitter finds a spot, a finite
+`split_min_rms_gain` enables the one-versus-two flash test.
+
+The sweep used the same 1,200 sampled frames and saved PicassoSR detections
+for every comparison. Both methods used per-frame median subtraction. HGCM
+used a profile measured on this dataset and held `threshold=28` ADU,
+`min_area=2`, `min_amplitude=60` ADU, `min_separation=2` pixels, and
+`early_seed_cutoff=true` fixed, with gradient warm start off. The sweep
+tested overlap areas of 200, 100, 60, 40, 25, 15, and 8 pixels at
+`split_min_rms_gain=4.0` and `Inf`.
+
+| Overlap area | Pair test | Xe 4d dip (% of taller peak) | Lower / upper FWHM (eV) | Detections |
+| --- | --- | ---: | ---: | ---: |
+| 200 px | 4 ADU | 7.16 | 0.845 / 0.851 | 531,076 |
+| 60 px | Off | 5.23 | 0.796 / 0.839 | 540,004 |
+| 60 px | 4 ADU | 5.92 | 0.796 / 0.851 | 549,798 |
+| 40 px | Off | 2.90 | 0.735 / 0.833 | 533,295 |
+| 40 px | 4 ADU | 4.30 | 0.732 / 0.848 | 549,510 |
+| 25 px | 4 ADU | 3.97 | 0.692 / 0.842 | 525,139 |
+| Saved PicassoSR | | 3.59 | 0.776 / 0.848 | 547,339 |
+
+Of the settings tested, 60 pixels with the 4 ADU pair test gave the lowest
+root-mean-square difference from PicassoSR over 21–28 eV after normalization.
+The 40-pixel setting with the pair test brought the dip closer and narrowed
+the lower peak by about 0.044 eV relative to PicassoSR. The lower peak had a
+width of 0.796 eV at 60 pixels with the pair test either on or off. At 15 and
+8 pixels, the total fell to 418,134 and 336,038 detections with the pair test
+enabled. Lowering the overlap area sends more small groups through the
+60 ADU amplitude cutoff, which can reduce the total count.
+
+The spectra used one-pixel bins, a zero-based detector center of
+`(476, 473)`, a 90° counterclockwise rotation, and Hansen–Law inversion with all
+four quadrants and no symmetry averaging. The energy scale was
+0.00071605727 eV per pixel squared. Each spectrum used its own taller Xe 4d
+peak for normalization. The dip is the minimum from 24.0 to 24.7 eV.
+FWHM uses a local linear baseline.
