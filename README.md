@@ -40,6 +40,9 @@ carries the full group area.
 
 Use `clipped_background!(workspace, frame)` to estimate a scalar background for
 a `UInt16` frame and pass it as `background` to either centroiding function.
+With multiple Julia threads, `Workspace(labeling=:tiled)` and `ParallelWorkspace`
+can count pixels in parallel on large strided frames. HGCM sums the private
+histograms before clipping, so the estimate is identical to the serial result.
 For a per-pixel dark map, subtract it in floating point before centroiding
 with `background=0`.
 
