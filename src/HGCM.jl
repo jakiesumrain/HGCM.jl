@@ -72,6 +72,7 @@ mutable struct Workspace
     labels::Union{Nothing,LabelWorkspace}
     candidate_grid::CandidateGrid
     flash_fit_workspace::FlashFitWorkspace
+    extra_histograms::Vector{Vector{Int}}
 end
 
 Workspace(visited, queue, candidates, histogram) = Workspace(visited, queue, candidates, histogram, nothing)
@@ -79,6 +80,9 @@ Workspace(visited, queue, candidates, histogram, labels) =
     Workspace(visited, queue, candidates, histogram, labels, CandidateGrid())
 Workspace(visited, queue, candidates, histogram, labels, candidate_grid) =
     Workspace(visited, queue, candidates, histogram, labels, candidate_grid, FlashFitWorkspace())
+Workspace(visited, queue, candidates, histogram, labels, candidate_grid, flash_fit_workspace) =
+    Workspace(visited, queue, candidates, histogram, labels, candidate_grid, flash_fit_workspace,
+              Vector{Int}[])
 
 function Workspace(; labeling::Symbol=:runs, tiles::Integer=Threads.nthreads())
     labeling in (:runs, :tiled, :stock) || throw(ArgumentError("labeling must be :runs, :tiled, or :stock"))
@@ -111,15 +115,63 @@ end
 
 Median after at most five passes of clipping at three population standard
 deviations around the current median. The histogram avoids sorting a full frame.
+For large strided frames, tiled and parallel workspaces can count pixels on
+multiple threads. Clipping always uses one histogram for the entire frame.
 """
 function clipped_background!(workspace::Workspace, image::AbstractMatrix{UInt16})
     isempty(image) && throw(ArgumentError("image is empty"))
-    hist = fill!(workspace.histogram, 0)
+    labels = workspace.labels
+    limit = isnothing(labels) ? 1 : labels.tile_limit
+    strips = background_strips(image, limit)
+    while length(workspace.extra_histograms) < strips - 1
+        push!(workspace.extra_histograms, similar(workspace.histogram))
+    end
+    return frame_background!(workspace, image, strips)
+end
+
+function clipped_background!(workspace::ParallelWorkspace, image::AbstractMatrix{UInt16})
+    isempty(image) && throw(ArgumentError("image is empty"))
+    return frame_background!(workspace, image, background_strips(image, length(workspace.workers)))
+end
+
+# Amortize clearing and merging 65,536 counters per strip. As in labeling,
+# only share in-memory strided images between tasks.
+background_strips(image, limit) = 1
+background_strips(image::StridedMatrix, limit) =
+    max(1, min(limit, Threads.nthreads(), size(image, 2), length(image) ÷ 131072))
+
+strip_histogram(ws::Workspace, i) = i == 1 ? ws.histogram : ws.extra_histograms[i - 1]
+strip_histogram(ws::ParallelWorkspace, i) = ws.workers[i].histogram
+
+function count_pixels!(hist, image)
+    fill!(hist, 0)
     @inbounds for value in image
         hist[Int(value) + 1] += 1
     end
+    return findlast(>(0), hist)::Int
+end
+
+function frame_background!(workspace, image, strips)
+    hist = strip_histogram(workspace, 1)
+    if strips == 1
+        hi = count_pixels!(hist, image)
+    else
+        # Camera frames often occupy only a few hundred of the 65,536 bins.
+        # Track each strip's last populated bin to skip merging long zero tails.
+        lastbins = Vector{Int}(undef, strips)
+        Threads.@threads for i in 1:strips
+            rows = strip_rows(size(image, 2), strips, i)
+            lastbins[i] = count_pixels!(strip_histogram(workspace, i), view(image, :, rows))
+        end
+        for i in 2:strips
+            partial = strip_histogram(workspace, i)
+            @inbounds @simd for bin in 1:lastbins[i]
+                hist[bin] += partial[bin]
+            end
+        end
+        hi = maximum(lastbins)
+    end
     lo = findfirst(>(0), hist)::Int
-    hi = findlast(>(0), hist)::Int
     for _ in 1:5
         center, spread = histogram_stats(hist, lo, hi)
         new_lo = max(lo, ceil(Int, center - 3spread))
@@ -131,9 +183,6 @@ function clipped_background!(workspace::Workspace, image::AbstractMatrix{UInt16}
     center, _ = histogram_stats(hist, lo, hi)
     return center - 1
 end
-
-clipped_background!(workspace::ParallelWorkspace, image::AbstractMatrix{UInt16}) =
-    clipped_background!(first(workspace.workers), image)
 
 function histogram_stats(hist, lo, hi)
     n = 0

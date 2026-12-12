@@ -446,6 +446,34 @@ end
     @test clipped_background!(ws, image) == 109
 end
 
+@testset "Frame-wide background with private histograms" begin
+    serial = Workspace()
+    tiled = Workspace(labeling=:tiled, tiles=3)
+    parallel = ParallelWorkspace(workers=4, tiles=2)
+    single = ParallelWorkspace(workers=1)
+    # Uneven strips, all UInt16 bins, and a non-contiguous view with a bright tail.
+    full = reshape(repeat(collect(UInt16(0):typemax(UInt16)), 16), 1024, 1024)
+    padded = fill(UInt16(110), 1030, 1025)
+    padded[2:1025, 1:350] .= 90
+    padded[3, end] = typemax(UInt16)
+    cropped = view(padded, 2:1025, :)
+    small = UInt16[100 101; 102 103]
+    indexed = view(full, :, collect(1024:-1:1))
+    @test HGCM.background_strips(indexed, 4) == 1
+    for frame in (full, cropped, zeros(UInt16, 1024, 1024), small, indexed, full)
+        expected = clipped_background!(serial, frame)
+        for ws in (tiled, parallel, single)
+            @test clipped_background!(ws, frame) == expected
+            hist = ws isa Workspace ? ws.histogram : first(ws.workers).histogram
+            @test hist == serial.histogram
+        end
+    end
+    @test length(tiled.extra_histograms) == min(Threads.nthreads(), 3) - 1
+    @test isempty(serial.extra_histograms)
+    @test_throws ArgumentError clipped_background!(tiled, zeros(UInt16, 0, 1))
+    @test_throws ArgumentError clipped_background!(parallel, zeros(UInt16, 1, 0))
+end
+
 @testset "Spatial gradient candidate merging" begin
     candidate(x, y, weight=1.0) = Detection(x, y, weight, :gradient, 12)
     function compare(candidates, radius, extent=64)
