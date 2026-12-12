@@ -48,12 +48,14 @@ Include the selected fitting mode in live latency measurements.
 [Profile-fitting options](../README.md#choose-the-initial-fit-and-optional-pair-test)
 
 Run the following for every frame using the same geometry and your chosen
-HGCM `settings`. The example assumes you already subtracted the per-pixel dark
-map. For a scalar background correction, pass the offset as `background`.
+HGCM `settings`. For fixed correction, load a dark image once before acquisition
+and reuse it as `dark`. Its dimensions and one-based `[x, y]` order must match
+the raw camera frame. Both inputs can be shared across workers when they are
+strided matrices. Keep both unchanged until the call returns.
 
 ```julia
 PBASEX.reset!(accumulator)
-foreach_detection!(accumulator, workspace, frame, settings; background=0)
+foreach_detection!(accumulator, workspace, frame, settings; background=dark)
 result = PBASEX.spectrum(accumulator)
 ```
 
@@ -91,9 +93,12 @@ end
 result = profile_spectrum!(tallies, parallel, frame, settings)
 ```
 
-Use the profile calibration in `settings` from the setup above. If you use
-a scalar background estimate, pass `clipped_background!(parallel, frame)`
-as `background`. Reuse the workspace and tallies after the call returns.
+Use the profile calibration in `settings` from the setup above. For a fixed
+map, call `profile_spectrum!(tallies, parallel, frame, settings; background=dark)`.
+For an automatic scalar estimate, pass `clipped_background!(parallel, frame)`
+as `background` instead. A fixed map skips the histogram and clipping step.
+Use `background=0` for previously corrected frames. Reuse the workspace and
+tallies after the call returns.
 Each tally receives a consecutive part of the serial sequence. The spectrum
 can differ by floating-point roundoff because PBASEX adds the partial sums.
 

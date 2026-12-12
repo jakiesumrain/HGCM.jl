@@ -43,8 +43,19 @@ a `UInt16` frame and pass it as `background` to either centroiding function.
 With multiple Julia threads, `Workspace(labeling=:tiled)` and `ParallelWorkspace`
 can count pixels in parallel on large strided frames. HGCM sums the private
 histograms before clipping, so the estimate is identical to the serial result.
-For a per-pixel dark map, subtract it in floating point before centroiding
-with `background=0`.
+
+For a fixed dark image, pass the same one-based `dark[x, y]` matrix on each call
+to `centroid!`, `foreach_detection!` or `foreach_detection_parallel!`.
+
+```julia
+centroid!(hits, workspace, frame, settings; background=dark)
+```
+
+Use finite values in the same units and pixel order as the raw frame.
+HGCM subtracts each dark pixel in Float64 as it reads the frame, preserving
+negative residuals without allocating a corrected frame. Thresholds, weights,
+gradients and profile fits use corrected values. The saturation limit applies
+to the original camera values. Keep both matrices unchanged during the call.
 
 ## Consume detections as they are finalized
 

@@ -214,6 +214,38 @@ function histogram_stats(hist, lo, hi)
     error("sigma clipping removed every pixel")
 end
 
+# Read corrected pixels on demand, keeping raw ADU available for saturation.
+struct CorrectedFrame{I<:AbstractMatrix,B<:AbstractMatrix} <: AbstractMatrix{Float64}
+    raw::I
+    dark::B
+end
+
+Base.size(frame::CorrectedFrame) = size(frame.raw)
+Base.@propagate_inbounds function Base.getindex(frame::CorrectedFrame, indices::Vararg{Int,N}) where N
+    offset = Float64(frame.dark[indices...])
+    isfinite(offset) || throw(ArgumentError("background pixels must be finite"))
+    return Float64(frame.raw[indices...]) - offset
+end
+
+raw_frame(image) = image
+raw_frame(image::CorrectedFrame) = image.raw
+threadable(image) = image isa StridedMatrix
+threadable(image::CorrectedFrame) = threadable(image.raw) && threadable(image.dark)
+
+const Background = Union{Real,AbstractMatrix{<:Real}}
+
+function prepare_frame(image, settings, background::Real)
+    validate_centroid_input(image, settings, background)
+    return image, background
+end
+
+function prepare_frame(image, settings, background::AbstractMatrix)
+    validate_centroid_input(image, settings, 0)
+    Base.require_one_based_indexing(background)
+    size(image) == size(background) || throw(DimensionMismatch("background must match the frame size"))
+    return CorrectedFrame(image, background), 0.0
+end
+
 @inline axis_peak(a, b, c) = b >= a && b >= c && (b > a || b > c)
 
 @inline function gradient_offset(image, x, y, dx, dy, width, height)
@@ -232,13 +264,15 @@ end
 
 Detect spots in one 2D frame indexed as `image[x, y]`. Replace the contents of
 `detections` with those spots and return the vector. The center of
-`image[1, 1]` is `(1.0, 1.0)`.
+`image[1, 1]` is `(1.0, 1.0)`. Pass a finite scalar or a same-size matrix
+of finite offsets as `background`. Matrix subtraction uses Float64 and keeps
+the supplied image intact. Saturation always refers to the raw image.
 """
 function centroid!(detections::Vector{Detection}, workspace::Workspace,
-                   image::AbstractMatrix{<:Real}, settings::Settings; background::Real=0)
-    validate_centroid_input(image, settings, background)
+                   image::AbstractMatrix{<:Real}, settings::Settings; background::Background=0)
+    frame, offset = prepare_frame(image, settings, background)
     empty!(detections)
-    centroid_frame!(detections, workspace, image, settings, background)
+    centroid_frame!(detections, workspace, frame, settings, offset)
     return detections
 end
 
@@ -271,9 +305,9 @@ Pass the image and background in the same units as for `centroid!`. Keep the
 image and workspace available to this call until all callbacks finish.
 """
 function foreach_detection!(emit, workspace::Workspace, image::AbstractMatrix{<:Real},
-                            settings::Settings; background::Real=0)
-    validate_centroid_input(image, settings, background)
-    return centroid_frame!(DetectionCallback(emit), workspace, image, settings, background)
+                            settings::Settings; background::Background=0)
+    frame, offset = prepare_frame(image, settings, background)
+    return centroid_frame!(DetectionCallback(emit), workspace, frame, settings, offset)
 end
 
 """
@@ -291,11 +325,15 @@ for the workers and returns `nothing` on success.
 """
 function foreach_detection_parallel!(emitters::Union{Tuple,AbstractVector},
                                      workspace::ParallelWorkspace, image::AbstractMatrix{<:Real},
-                                     settings::Settings; background::Real=0)
+                                     settings::Settings; background::Background=0)
     Base.require_one_based_indexing(emitters)
     length(emitters) == length(workspace.workers) ||
         throw(ArgumentError("provide one emitter per worker"))
-    validate_centroid_input(image, settings, background)
+    frame, offset = prepare_frame(image, settings, background)
+    return parallel_frame!(emitters, workspace, frame, settings, offset)
+end
+
+function parallel_frame!(emitters, workspace, image, settings, background)
     isempty(image) && return nothing
 
     cut = settings.threshold + background
@@ -307,7 +345,7 @@ function foreach_detection_parallel!(emitters::Union{Tuple,AbstractVector},
     parents, components = label_components!(workspace.labels, image, cut, background)
     isempty(parents) && return nothing
     workers = min(length(emitters), length(parents))
-    if workers == 1 || !(image isa StridedMatrix)
+    if workers == 1 || !threadable(image)
         return finalize_components!(DetectionCallback(first(emitters)), first(workspace.workers),
                                     image, settings, cut, background, parents, components,
                                     eachindex(parents))
@@ -394,7 +432,7 @@ function gradient_candidates!(workspace, image, background, merge_radius; satura
         y += 1
         x += 1
         value = image[x, y]
-        saturation !== nothing && value >= saturation && continue
+        saturation !== nothing && raw_frame(image)[x, y] >= saturation && continue
         if 1 < x < width && 1 < y < height
             axis_peak(image[x - 1, y], value, image[x + 1, y]) || continue
             axis_peak(image[x, y - 1], value, image[x, y + 1]) || continue

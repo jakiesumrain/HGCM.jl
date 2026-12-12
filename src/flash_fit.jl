@@ -437,7 +437,7 @@ function fit_component!(detections, scratch, image, queue, fit, background;
     for y in ylo:yhi, x in xlo:xhi
         value = image[x, y]
         i, j = x-xlo+1, y-ylo+1
-        if value >= fit.saturation
+        if raw_frame(image)[x, y] >= fit.saturation
             residual[i, j] = NaN
             owners[i, j] = -1
             clipped = true

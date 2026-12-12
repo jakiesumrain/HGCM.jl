@@ -5,9 +5,9 @@ spot sizes. Keep the same frames and preprocessing when comparing settings.
 
 ## Establish a baseline
 
-1. **Correct the background.** Subtract a per-pixel dark map in floating point
-   and pass `background=0.0` to `centroid!`. For a `UInt16` frame with a uniform
-   background, use `clipped_background!` to estimate a scalar offset.
+1. **Correct the background.** Pass a per-pixel dark image to `centroid!` as
+   `background=dark_map`. For a `UInt16` frame with a uniform background,
+   use `clipped_background!` to estimate a scalar offset.
 2. **Choose `threshold` and `min_area`.** Inspect dark frames and isolated
    flashes. Set `threshold` in camera intensity units (ADU) above the background.
    Use `min_area` to reject small connected groups. Changing `threshold` can
@@ -52,11 +52,10 @@ Julia matrix, use the same dark-map orientation as the frame.
 ```julia
 using HGCM
 
-corrected = Float64.(raw_frame) .- dark_map
 settings = Settings(threshold=28, min_area=2, overlap_area=200,
                     overlap_method=:gradient, merge_radius=1.5)
 workspace = Workspace(labeling=:tiled, tiles=8)
-hits = centroid!(Detection[], workspace, corrected, settings; background=0.0)
+hits = centroid!(Detection[], workspace, raw_frame, settings; background=dark_map)
 ```
 
 The full run used eight strips on four Julia compute threads.
