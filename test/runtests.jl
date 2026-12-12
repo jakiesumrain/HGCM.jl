@@ -220,6 +220,9 @@ end
         hit = only(centroid!(Detection[], workspace, image, settings; background=60))
         @test (hit.x, hit.y) == (17.0, 17.0)
         @test hit.weight ≈ 180
+        # A map changes the residual, but saturation is specified in raw ADU.
+        @test only(centroid!(Detection[], workspace, image, settings;
+                             background=fill(60.0, size(image)))) == hit
         @test isempty(centroid!(Detection[], workspace, fill(saturation, 11, 11), settings;
                                 background=60))
     end
@@ -434,6 +437,52 @@ end
                                                                profile_settings; background=60)
     foreach_detection_parallel!(emitters, parallel, image, profile_settings; background=60)
     @test isequal(vcat(outputs...), centroid!(Detection[], inline, image, profile_settings; background=60))
+end
+
+@testset "Fixed background image" begin
+    profile = [exp(-(x^2 + y^2) / 2) for x in -3:3, y in -3:3]
+    fit = FlashFit(profile; min_amplitude=28)
+    dark = [95.25 + mod(7x + 3y, 30) for x in 1:50, y in 1:36]
+    frame = floor.(UInt16, dark)
+    for (x, y) in ((10, 9), (22, 18), (39, 28))
+        frame[x-3:x+3, y-3:y+3] .+= round.(UInt16, 150 .* profile)
+    end
+    frame[4:5, 3] .+= 42
+    original, offsets = copy(frame), copy(dark)
+    corrected = Float64.(frame) .- dark
+    ws = Workspace(labeling=:tiled, tiles=4)
+    parallel = ParallelWorkspace(workers=3, tiles=4)
+    outputs = [Detection[] for _ in 1:3]
+    emitters = [hit -> push!(out, hit) for out in outputs]
+    for method in (:gradient, :profile, :joint_profile)
+        settings = Settings(threshold=12, min_area=2, overlap_area=8, overlap_method=method,
+                            flash_fit=method === :gradient ? nothing : fit)
+        expected = centroid!(Detection[], ws, corrected, settings)
+        @test length(expected) == 4
+        @test centroid!(Detection[], ws, frame, settings; background=dark) == expected
+        fifo = Workspace(labeling=:stock)
+        @test centroid!(Detection[], fifo, frame, settings; background=dark) ==
+              centroid!(Detection[], fifo, corrected, settings)
+        streamed = Detection[]
+        foreach_detection!(hit -> push!(streamed, hit), ws, frame, settings; background=dark)
+        @test streamed == expected
+        foreach(empty!, outputs)
+        foreach_detection_parallel!(emitters, parallel, frame, settings; background=dark)
+        @test vcat(outputs...) == expected
+        @test count(!isempty, outputs) > 1
+    end
+    @test frame == original && dark == offsets
+
+    settings = Settings(threshold=5, min_area=1, overlap_area=20)
+    pixels = UInt16[0 40; 105 106]
+    map = UInt16[110 40; 100 100]
+    hits = centroid!(Detection[], ws, pixels, settings; background=map)
+    @test only(hits) == Detection(2, 2, 6, :moment, 1)
+    @test isempty(centroid!(hits, ws, pixels, settings; background=pixels))
+    @test_throws DimensionMismatch centroid!(hits, ws, pixels, settings; background=dark)
+    @test_throws ArgumentError centroid!(hits, Workspace(), pixels, settings; background=fill(NaN, 2, 2))
+    @test_throws DimensionMismatch foreach_detection_parallel!(emitters, parallel, pixels, settings;
+                                                              background=dark)
 end
 
 @testset "UInt16 background" begin

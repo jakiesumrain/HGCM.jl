@@ -137,7 +137,7 @@ strip_rows(height, strips, i) = (fld((i - 1) * height, strips) + 1):fld(i * heig
 function label_components!(workspace::LabelWorkspace, image, cut, background)
     height = size(image, 2)
     # Only share an in-memory strided matrix across tile tasks.
-    strips = image isa StridedMatrix ? min(height, workspace.tile_limit) : 1
+    strips = threadable(image) ? min(height, workspace.tile_limit) : 1
     if strips <= 1
         strip = first(workspace.strips)
         label_strip!(strip, image, axes(image, 2), cut, background)
