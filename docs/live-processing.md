@@ -102,6 +102,64 @@ tallies after the call returns.
 Each tally receives a consecutive part of the serial sequence. The spectrum
 can differ by floating-point roundoff because PBASEX adds the partial sums.
 
+## Experimental options during acquisition
+
+Both [PR #16 options](parameter-selection.md#evaluate-the-experimental-options)
+are off by default. Keep the fixed profile and private tallies as a timing
+baseline. Test changes on recorded frames before acquisition.
+
+| Configuration | `centroid!` | `foreach_detection!` | `foreach_detection_parallel!` |
+| --- | --- | --- | --- |
+| Fixed profile | Yes | Yes | Yes |
+| [Experimental adaptive profile](../README.md#experimental-adaptive-width-fit) | Yes | Yes | Yes |
+| Experimental central recovery with either fitter | Yes | No | No |
+
+For adaptive widths, pass the adaptive `settings` from the README to the
+same callback or private tallies. Check the pair-test setting explicitly.
+The adaptive constructor enables it by default. Measure latency on crowded
+frames and check whether nearby flashes are lost.
+
+For central recovery, HGCM must reconcile detections from up to two passes
+before any counts enter the spectrum. Use the tiled `Workspace` and prepared
+pBASEX `fit` from the serial example. Allocate `hits` and `recovery` once.
+
+```julia
+hits = Detection[]
+recovery = CentralRecovery(; center=detector_center, radius=26)
+
+# Repeat these three lines for each UInt16 frame.
+background = clipped_background!(workspace, frame)
+centroid!(hits, workspace, frame, settings; background, central_recovery=recovery)
+result = fit(hits)
+```
+
+For a fixed dark map, use `background=dark` instead of estimating a scalar.
+Only send the final merged list to pBASEX. Counting the first pass as well
+would duplicate detections. Validate the
+[central signal](../README.md#check-for-missing-or-displaced-flashes)
+before using these spectra for quantitative yields.
+
+### Example latency on recorded frames
+
+On 60 evenly spaced `1705_1ms_ele` frames, the following times include
+clipped background estimation, centroiding and pBASEX spectrum generation.
+Each row summarizes the per-frame medians of three warmed runs. Frame reads,
+compilation, basis preparation and display are excluded.
+
+| HGCM configuration | Spectrum path | Median (ms) | 95th percentile (ms) |
+| --- | --- | ---: | ---: |
+| Fixed profile, 4 ADU split | Parallel tallies | 1.27 | 5.23 |
+| Adaptive profile, 4 ADU split | Parallel tallies | 5.51 | 54.26 |
+| Fixed profile, 4 ADU split and 26 px recovery | Merged list | 5.96 | 22.98 |
+
+The comparison used HGCM `40f623d`, PBASEX `d063554`, Julia 1.12.4, four
+Julia threads, one BLAS thread, eight strips and a 512-function Gaussian
+basis. The 1024 × 1024 frames used a measured template, a 28 ADU threshold,
+minimum area 2, overlap area 60, minimum amplitude 60 ADU and 2 px separation.
+The recovery row includes the change to buffered processing. These timings
+depend on hardware and frame occupancy. Compare the slow frames with your
+acquisition interval before enabling either option.
+
 ## Measure latency across frame transitions
 
 The gradient merge grid is workspace scratch space. It clears the whole table
