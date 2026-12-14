@@ -80,6 +80,13 @@ This mode uses up to two passes per frame. It works with fixed and adaptive
 profiles. Use `centroid!` to collect the merged detections before sending
 them to a spectrum accumulator. The streaming callbacks do not perform recovery.
 
+**Scope of the guarantee.** With the same frame, background and fitter
+settings, switching recovery on preserves every original centroid at
+or beyond the radius, including its position, weight, area, method and
+relative order. Switching from fixed to adaptive fitting can change
+detections anywhere in the frame. Recovery preserves any false detections
+the first pass made outside the circle.
+
 The radius controls which detections can change. It does not resize the
 background model. A wider radius still uses the same 23–38 pixel taper.
 If the frame has no reference annulus at 28 pixels or more, or the estimated
@@ -98,8 +105,13 @@ settings below, a center of (55, 55) and offsets along positive x.
 With recovery off, both fits detected the flash at offsets of 0, 1 and
 2 pixels. With recovery on, neither fit detected it at those offsets.
 At 3 pixels, recovery moved the centroid to a radius of 4.71 pixels.
+For the centered flash, subtraction left a maximum of 5.6 ADU, below
+the 28 ADU detection threshold. At 3 pixels the inner side lost more
+signal than the outer side, shifting the centroid outward.
+
 We also tested a smooth Gaussian background alone (150 ADU above the
-baseline, σ = 12 pixels). With recovery off, the fixed fit returned
+baseline, σ = 12 pixels). We zero-padded the 11 × 11 measured template
+to 17 × 17 for these tests. With recovery off, the fixed fit returned
 zero detections and the adaptive fit returned one. With recovery on,
 both returned zero.
 
@@ -127,6 +139,9 @@ their respective comparisons.
 We fixed the one-based center at (477, 474), rotated 90° counterclockwise
 and used the upper-right and lower-right quadrants after rotation. The
 26-pixel radius corresponds to 0.484 eV at α = 0.00071605727 eV/px².
+Treat peak positions and yields below this energy as sensitive to
+centroiding in this setup. Spectral changes can extend above this energy.
+
 The pBASEX fit used a 512-pixel Gaussian basis (512 radial functions,
 maximum order 4, σ = 0.6 px) and regularization 10.
 
@@ -331,6 +346,22 @@ profile before subtracting a fitted flash. Near a bright flash it compares
 one adjustable-width profile with two jointly fitted profiles. Set
 `split_gain=Inf` to use adaptive widths with the pair test disabled.
 As with the other profile modes, fitted hits have `method=:profile`.
+
+**False detections on curved backgrounds.** Adaptive fitting applies to
+eligible groups across the detector, even when central recovery is off.
+The fit estimates a constant background within each window. A broad,
+curved background can fit better with a flash added, especially when
+the window includes dimmer pixels far from the peak. The adaptive fitter
+uses a common window large enough for its widest profile. Zero padding
+the input template also enlarges that window.
+
+In the [background-only test](#check-for-missing-or-displaced-flashes),
+the original 11 × 11 template gave a 17 × 17 adaptive fitting window and
+zero detections. Padding the same template to 17 × 17 enlarged the window
+to 23 × 23. The widest profile (1.25×) gave a fitted amplitude of 65.65 ADU,
+above the 60 ADU cutoff. Disabling the pair test or gradient warm start
+still produced the false detection. Repeat background-only checks when
+changing the template size, width range or amplitude threshold.
 
 Use this mode to evaluate template mismatch. The example cutoffs are
 experimental values in ADU for a particular detector. Subtracting a wide
