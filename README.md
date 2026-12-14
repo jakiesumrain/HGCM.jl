@@ -86,9 +86,9 @@ groups in parallel, use `foreach_detection_parallel!` with a
 | `threshold` (required) | A pixel joins a spot when its intensity is strictly above background plus this value. |
 | `min_area` (default 3 pixels) | Minimum number of above-threshold pixels in a spot. Pixels connect along an edge or a corner. |
 | `overlap_area` (required) | Minimum spot area for overlap handling. Smaller retained spots yield one intensity-weighted center. Must be at least the minimum area. |
-| `overlap_method` (default `:profile`) | Chooses how HGCM handles overlap groups. Select `:gradient` for gradient splitting or `:joint_profile` for a shared fit seeded by the full gradient scan. |
+| `overlap_method` (default `:profile`) | Chooses how HGCM handles overlap groups. Select `:gradient` for gradient splitting, `:joint_profile` for a shared fit seeded by the full gradient scan, or `:adaptive_profile` for experimental width fitting. |
 | `merge_radius` (default 1.5 pixels) | Merge gradient candidates within a spot in `:gradient` and `:joint_profile`. A radius of zero disables merging. |
-| `flash_fit` | Supply a prepared `FlashFit` for `:profile` or `:joint_profile` whenever `overlap_area` is at most the number of pixels in the frame. |
+| `flash_fit` | Supply a prepared `FlashFit` for `:profile` or `:joint_profile`, or an `AdaptiveFlashFit` for `:adaptive_profile`, whenever `overlap_area` is at most the number of pixels in the frame. |
 
 Set `overlap_area=length(frame) + 1` for intensity-weighted centroids only.
 To reproduce an earlier gradient run, add `overlap_method=:gradient` to its
@@ -222,6 +222,28 @@ visible pixel. Both fitted flashes must also pass `min_amplitude` and meet
 `min_separation`. Calibrate all three cutoffs on known overlaps before using
 the results for quantitative spectra.
 [Fitting procedure and split score](docs/joint-flash-profile-fitting.md#test-one-flash-versus-two).
+
+### Experimental adaptive-width fit
+
+```julia
+flash_fit = AdaptiveFlashFit(profile; min_amplitude=60.0, min_separation=2.0,
+                             scales=0.85:0.05:1.25, bright_amplitude=200.0,
+                             radius=6, split_gain=4.0, gradient_warm_start=true)
+settings = Settings(; threshold=28, min_area=2, overlap_area=40,
+                     overlap_method=:adaptive_profile, flash_fit)
+```
+
+The adaptive fitter chooses a width from scaled versions of the measured
+profile before subtracting a fitted flash. Near a bright flash it compares
+one adjustable-width profile with two jointly fitted profiles. Set
+`split_gain=Inf` to use adaptive widths with the pair test disabled.
+As with the other profile modes, fitted hits have `method=:profile`.
+
+Use this mode to evaluate template mismatch. The example cutoffs are
+experimental values in ADU for a particular detector. Subtracting a wide
+profile can also absorb a real nearby flash. Validate the width range and
+pair threshold with measured singles, known overlaps, and crowded
+injection tests before interpreting quantitative yields.
 
 ## Develop
 

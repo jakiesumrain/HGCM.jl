@@ -107,6 +107,61 @@ end
     @test getproperty.(joint_hits, :weight) ≈ [145.0, 90.0] atol=0.05
 end
 
+@testset "Adaptive flash-profile fitting" begin
+    profile = [exp(-(x^2 + y^2) / (2*1.7^2)) for x in -8:8, y in -8:8]
+    flash(cx, cy, width, amplitude) = [
+        amplitude * exp(-((x-cx)^2 + (y-cy)^2)/(2*(1.7width)^2)) for x in 1:46, y in 1:39]
+    settings(flash_fit; overlap_method=:adaptive_profile) =
+        Settings(; threshold=28, min_area=2, overlap_area=30, overlap_method, flash_fit)
+    adaptive = AdaptiveFlashFit(profile; min_amplitude=60, min_separation=2)
+    widths_only = AdaptiveFlashFit(profile; min_amplitude=60, min_separation=2, split_gain=Inf)
+    fixed = FlashFit(profile; min_amplitude=60, min_separation=2)
+
+    workspace = Workspace()
+    hits = Detection[]
+    single = 60 .+ flash(24.25, 18.5, 1.15, 1700)
+    @test length(centroid!(hits, workspace, single, settings(fixed; overlap_method=:profile);
+                           background=60)) > 1
+    hit = only(centroid!(hits, workspace, single, settings(adaptive); background=60))
+    @test hit.x ≈ 24.25 atol=0.25
+    @test hit.y ≈ 18.5 atol=0.25
+    @test hit.method === :profile
+
+    pair = 60 .+ flash(24.25, 18.5, 1.20, 300) .+ flash(27.25, 18.5, 1.0, 90)
+    @test length(centroid!(hits, workspace, pair, settings(widths_only); background=60)) == 1
+    @test length(centroid!(hits, workspace, pair, settings(adaptive); background=60)) == 2
+    left, right = sort(hits; by=hit -> hit.x)
+    @test left.x ≈ 24.25 atol=0.5
+    @test right.x ≈ 27.25 atol=0.5
+    @test left.y ≈ 18.5 atol=0.5
+    @test right.y ≈ 18.5 atol=0.5
+    @test left.area == right.area >= 30
+    @test min(left.weight, right.weight) >= 60
+
+    expected = copy(hits)
+    for labeling in (:stock, :runs, :tiled)
+        streamed = Detection[]
+        foreach_detection!(Workspace(; labeling, tiles=3), pair, settings(adaptive); background=60) do hit
+            push!(streamed, hit)
+        end
+        @test streamed == expected
+    end
+    parallel = ParallelWorkspace(; workers=2, tiles=3)
+    outputs = [Detection[], Detection[]]
+    callbacks = [hit -> push!(output, hit) for output in outputs]
+    foreach_detection_parallel!(callbacks, parallel, pair, settings(adaptive); background=60)
+    @test vcat(outputs...) == expected
+    @test isempty(centroid!(hits, workspace, fill(60.0, size(pair)), settings(adaptive); background=60))
+
+    @test_throws ArgumentError settings(fixed)
+    @test_throws ArgumentError settings(adaptive; overlap_method=:profile)
+    @test_throws ArgumentError centroid!(hits, workspace, pair, settings(nothing); background=60)
+    @test_throws ArgumentError AdaptiveFlashFit(ones(4, 3); min_amplitude=60)
+    @test_throws ArgumentError AdaptiveFlashFit(profile; min_amplitude=60, scales=[1, 0])
+    @test_throws ArgumentError AdaptiveFlashFit(profile; min_amplitude=60, radius=1)
+    @test_throws ArgumentError AdaptiveFlashFit(profile; min_amplitude=60, split_gain=0)
+end
+
 @testset "Joint fitting from gradient candidates" begin
     profile = [exp(-(x^2 + y^2) / (2 * 1.3^2)) for x in -4:4, y in -4:4]
     image = fill(73.0, 40, 32)

@@ -1,17 +1,19 @@
 module HGCM
 
-export Settings, Workspace, ParallelWorkspace, Detection, FlashFit, centroid!,
+export Settings, Workspace, ParallelWorkspace, Detection, FlashFit, AdaptiveFlashFit, centroid!,
        foreach_detection!, foreach_detection_parallel!, clipped_background!
 
 include("flash_fit.jl")
 include("flash_split.jl")
 include("flash_joint.jl")
+include("flash_adaptive.jl")
 
 """
 Spot selection and overlap settings. Threshold is in background-subtracted ADU.
 Profile fitting is the default overlap method. Supply `flash_fit` if the frame
-can contain a group of `overlap_area` pixels. Select `:gradient` for gradient splitting
-or `:joint_profile` to seed a shared profile fit with the gradient scan.
+can contain a group of `overlap_area` pixels. Select `:gradient` for gradient splitting,
+`:joint_profile` to seed a shared profile fit with the gradient scan, or
+`:adaptive_profile` with an `AdaptiveFlashFit` for the experimental width-bank fit.
 Set `overlap_area` above the frame's pixel count for moments only.
 """
 struct Settings
@@ -20,19 +22,25 @@ struct Settings
     overlap_area::Int
     merge_radius::Float64
     overlap_method::Symbol
-    flash_fit::Union{Nothing,FlashFit}
+    flash_fit::Union{Nothing,FlashFit,AdaptiveFlashFit}
 
     function Settings(; threshold, min_area=3, overlap_area, merge_radius=1.5,
-                      flash_fit::Union{Nothing,FlashFit}=nothing,
+                      flash_fit::Union{Nothing,FlashFit,AdaptiveFlashFit}=nothing,
                       overlap_method::Symbol=:profile)
         isfinite(threshold) && threshold > 0 || throw(ArgumentError("threshold must be finite and positive"))
         min_area >= 1 || throw(ArgumentError("min_area must be positive"))
         overlap_area >= min_area || throw(ArgumentError("overlap_area must be at least min_area"))
         isfinite(merge_radius) && merge_radius >= 0 || throw(ArgumentError("merge_radius must be finite and nonnegative"))
-        overlap_method in (:profile, :gradient, :joint_profile) ||
-            throw(ArgumentError("overlap_method must be :profile, :gradient or :joint_profile"))
+        overlap_method in (:profile, :gradient, :joint_profile, :adaptive_profile) ||
+            throw(ArgumentError("overlap_method must be :profile, :gradient, :joint_profile or :adaptive_profile"))
         overlap_method === :gradient && flash_fit !== nothing &&
-            throw(ArgumentError("flash_fit requires :profile or :joint_profile"))
+            throw(ArgumentError("overlap_method=:gradient does not use flash_fit"))
+        if overlap_method === :adaptive_profile && flash_fit isa FlashFit
+            throw(ArgumentError("adaptive_profile requires AdaptiveFlashFit"))
+        end
+        if overlap_method !== :adaptive_profile && flash_fit isa AdaptiveFlashFit
+            throw(ArgumentError("AdaptiveFlashFit requires overlap_method=:adaptive_profile"))
+        end
         new(threshold, min_area, overlap_area, merge_radius, overlap_method, flash_fit)
     end
 end
@@ -454,6 +462,12 @@ function append_traced!(detections, workspace, image, settings, background, weig
     queue = workspace.queue
     area = length(queue)
     if area >= settings.overlap_area
+        if settings.overlap_method === :adaptive_profile
+            adaptive = settings.flash_fit::AdaptiveFlashFit
+            fit_component!(detections, workspace.flash_fit_workspace, image, queue,
+                           adaptive.nominal, background; adaptive, cut=settings.threshold + background)
+            return nothing
+        end
         if settings.overlap_method === :profile
             fit_component!(detections, workspace.flash_fit_workspace, image, queue,
                            settings.flash_fit::FlashFit, background)
