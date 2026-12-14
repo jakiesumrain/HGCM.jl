@@ -18,8 +18,7 @@ struct CentralRecovery
     end
 end
 
-inside_recovery(hit, recovery) =
-    hypot(hit.x - recovery.center[1], hit.y - recovery.center[2]) < recovery.radius
+recovery_distance(hit, recovery) = hypot(hit.x - recovery.center[1], hit.y - recovery.center[2])
 
 const CENTRAL_SMOOTHING = exp.(-((-11:11) ./ 2.75).^2 ./ 2)
 
@@ -166,7 +165,41 @@ function recover_centroids!(detections, workspace, image, settings, background, 
     centroid!(detections, workspace, image, settings; background)
     offsets === nothing && return detections
     recovered = centroid!(Detection[], workspace, image, settings; background=offsets)
-    filter!(hit -> !inside_recovery(hit, recovery), detections)
-    append!(detections, filter!(hit -> inside_recovery(hit, recovery), recovered))
+    merge_recovery!(detections, recovered, recovery)
     return detections
+end
+
+function merge_recovery!(original, recovered, recovery)
+    radius = recovery.radius
+    original_radii = [recovery_distance(hit, recovery) for hit in original]
+    recovered_radii = [recovery_distance(hit, recovery) for hit in recovered]
+    keep_original = original_radii .>= radius
+    keep_recovered = recovered_radii .< radius
+    match_radius = 1.0
+    # A cross-boundary pair is within one pixel of the circle. Include a second
+    # pixel so a closer same-side counterpart can take priority.
+    near_boundary(r) = abs(r - radius) <= 2 * match_radius
+    original_indices = findall(near_boundary, original_radii)
+    recovered_indices = findall(near_boundary, recovered_radii)
+    pairs = Tuple{Float64,Int,Int}[]
+    for i in original_indices, j in recovered_indices
+        distance = candidate_distance2(original[i], recovered[j])
+        distance <= match_radius^2 && push!(pairs, (distance, i, j))
+    end
+    sort!(pairs)
+    matched_original = falses(length(original))
+    matched_recovered = falses(length(recovered))
+    for (_, i, j) in pairs
+        (matched_original[i] || matched_recovered[j]) && continue
+        matched_original[i] = matched_recovered[j] = true
+        if keep_original[i] == keep_recovered[j]
+            # The fits straddle the circle, so radial selection kept both or
+            # neither. Retain the original record for this matched flash.
+            keep_original[i] = true
+            keep_recovered[j] = false
+        end
+    end
+    deleteat!(original, .!keep_original)
+    append!(original, recovered[keep_recovered])
+    return original
 end

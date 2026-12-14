@@ -280,7 +280,8 @@ the supplied image intact. Saturation always refers to the raw image.
 
 Pass a `CentralRecovery` to replace detections strictly inside its circle
 using a second pass with a smooth local background. Original detections at
-or outside the radius retain their values and order.
+or outside the radius retain their values and order. When a matched detection
+crosses the boundary between the two passes, HGCM retains its original record.
 """
 function centroid!(detections::Vector{Detection}, workspace::Workspace,
                    image::AbstractMatrix{<:Real}, settings::Settings; background::Background=0,

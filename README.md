@@ -73,7 +73,10 @@ background correction tapers from 23 to 38 pixels around the estimated slope
 center. A fixed circle around the supplied detector center determines which
 detections are replaced. HGCM retains the original detection records at or
 beyond that radius in their original order and appends corrected detections
-strictly inside the circle. This mode uses up to two passes per frame.
+strictly inside the circle. Near the boundary, HGCM matches detections within
+one pixel between the two passes, starting with the closest pairs. A matched
+flash whose fitted position crosses the radius keeps its original record.
+This mode uses up to two passes per frame.
 
 ## Consume detections as they are finalized
 
