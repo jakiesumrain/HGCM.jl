@@ -76,7 +76,79 @@ beyond that radius in their original order and appends corrected detections
 strictly inside the circle. Near the boundary, HGCM matches detections within
 one pixel between the two passes, starting with the closest pairs. A matched
 flash whose fitted position crosses the radius keeps its original record.
-This mode uses up to two passes per frame.
+This mode uses up to two passes per frame. It works with fixed and adaptive
+profiles. Use `centroid!` to collect the merged detections before sending
+them to a spectrum accumulator. The streaming callbacks do not perform recovery.
+
+The radius controls which detections can change. It does not resize the
+background model. A wider radius still uses the same 23–38 pixel taper.
+If the frame has no reference annulus at 28 pixels or more, or the estimated
+excess is zero, HGCM returns the first pass.
+
+#### Check for missing or displaced flashes
+
+**Experimental limitation.** A compact flash close to the detector center
+can dominate the annular medians. The background estimate then follows
+the flash and subtracts its signal. This can create a central deficit
+and shift detections outward.
+
+In a 109 × 109 UInt16 test frame with a 60 ADU background, we injected
+one measured flash with a 200 ADU peak above background. We used the
+settings below, a center of (55, 55) and offsets along positive x.
+With recovery off, both fits detected the flash at offsets of 0, 1 and
+2 pixels. With recovery on, neither fit detected it at those offsets.
+At 3 pixels, recovery moved the centroid to a radius of 4.71 pixels.
+We also tested a smooth Gaussian background alone (150 ADU above the
+baseline, σ = 12 pixels). With recovery off, the fixed fit returned
+zero detections and the adaptive fit returned one. With recovery on,
+both returned zero.
+
+Check the background alone and inject isolated flashes at several radii
+on both flat and sloping backgrounds. Compare counts and fitted radii
+before using recovery to interpret a central hole or a ring.
+
+#### How much can the spectrum change?
+
+The guarantee on outer detections applies to the centroid list. With the
+same center for recovery and inversion, the energy scale of the boundary
+is `α × radius²` when α is in eV per camera pixel squared. The inverse Abel
+integral at a given radius uses the projection from that radius outward.
+Binning and interpolation can blur the boundary. A regularized pBASEX fit
+uses shared coefficients, so its effects can extend to higher energies.
+
+For example, we compared recovery off and on for 100 evenly spaced frames at
+each of two ODLele4 positions (185.835 and 202.000 mm). Both fits used a
+measured profile, a 28 ADU threshold, a 40-pixel overlap threshold, a 60 ADU
+amplitude cutoff and 2-pixel separation. The fixed fit skipped the pair test.
+The adaptive fit used scales 0.85–1.25 and a 4 ADU split cutoff. All 222,614
+fixed-fit and 239,655 adaptive-fit outer records were unchanged within
+their respective comparisons.
+
+We fixed the one-based center at (477, 474), rotated 90° counterclockwise
+and used the upper-right and lower-right quadrants after rotation. The
+26-pixel radius corresponds to 0.484 eV at α = 0.00071605727 eV/px².
+The pBASEX fit used a 512-pixel Gaussian basis (512 radial functions,
+maximum order 4, σ = 0.6 px) and regularization 10.
+
+| Energy (eV) | Hansen–Law | pBASEX |
+| --- | ---: | ---: |
+| 0–0.1 | 43–92% lower | 57–95% lower |
+| 0–0.5 | 42–71% lower | 45–71% lower |
+| 0.5–1 | −0.02% to +0.96% | −0.73% to +1.21% |
+| 1–5 | under 0.000001% change | 0.22–0.73% lower |
+| 5–80 | unchanged | 0.012–0.031% lower |
+| 0–80 | 1.2–3.1% lower | 1.1–2.9% lower |
+
+Each entry summarizes the net change in signed per-shot spectral area
+relative to recovery off across the two positions and two fits. We weighted
+each bin by its energy width inside the band. Individual bins near the
+boundary can change much more than the band total. These ranges describe
+this sample only. They cannot establish whether a near-zero peak is physical.
+
+For your own comparison, hold the inversion center, rotation, quadrants
+and calibration fixed. Automatic centering can move when the brightest
+pixel changes. Compare per-shot spectra before normalizing to total area,
+since that normalization rescales the entire curve.
 
 ## Consume detections as they are finalized
 
