@@ -53,6 +53,17 @@ struct FlashKernel
     end
 end
 
+function validated_profile_peak(profile)
+    Base.require_one_based_indexing(profile)
+    all(n -> n >= 3 && isodd(n), size(profile)) ||
+        throw(ArgumentError("profile dimensions must be odd and at least three"))
+    all(v -> isfinite(v) && v >= 0, profile) ||
+        throw(ArgumentError("profile must be finite and nonnegative"))
+    peak = maximum(profile)
+    peak > 0 || throw(ArgumentError("profile must have a positive peak"))
+    return peak
+end
+
 """
     FlashFit(profile; min_amplitude, min_separation=1.5, passes=3,
              saturation=Inf, subpixels=4, early_seed_cutoff=true,
@@ -93,13 +104,7 @@ struct FlashFit{N}
                       min_separation=1.5, passes::Integer=3, saturation=Inf,
                       subpixels::Integer=4, early_seed_cutoff::Bool=true,
                       gradient_warm_start::Bool=false, split_min_rms_gain=Inf)
-        Base.require_one_based_indexing(profile)
-        all(n -> n >= 3 && isodd(n), size(profile)) ||
-            throw(ArgumentError("profile dimensions must be odd and at least three"))
-        all(v -> isfinite(v) && v >= 0, profile) ||
-            throw(ArgumentError("profile must be finite and nonnegative"))
-        peak = maximum(profile)
-        peak > 0 || throw(ArgumentError("profile must have a positive peak"))
+        peak = validated_profile_peak(profile)
         isfinite(min_amplitude) && min_amplitude > 0 ||
             throw(ArgumentError("min_amplitude must be finite and positive"))
         isfinite(min_separation) && min_separation > 0 ||
@@ -148,11 +153,12 @@ struct FlashFitWorkspace
     seeds::Vector{Tuple{Float64,Int,Int}}
     plateau::Vector{CartesianIndex{2}}
     members::Vector{Bool}
+    widths::Vector{Int}
 end
 
 FlashFitWorkspace() =
     FlashFitWorkspace(Float64[], Int[], FittedFlash[], Tuple{Float64,Int,Int}[],
-                      CartesianIndex{2}[], Bool[])
+                      CartesianIndex{2}[], Bool[], Int[])
 
 function fit_image_buffer!(buffer, width, height)
     n = width * height
@@ -405,7 +411,7 @@ function refit_flashes!(residual, owners, peaks, fit)
 end
 
 function fit_component!(detections, scratch, image, queue, fit, background;
-                        gradient_seeds=nothing, cut=Inf)
+                        gradient_seeds=nothing, cut=Inf, adaptive=nothing)
     points = CartesianIndices(image)
     first_point = points[first(queue)]
     xlo = xhi = first_point[1]
@@ -426,7 +432,7 @@ function fit_component!(detections, scratch, image, queue, fit, background;
     n = grid_size(fit)
     origin = CartesianIndex(xlo-1, ylo-1)
     members = nothing
-    if gradient_seeds !== nothing || isfinite(fit.split_min_rms_gain)
+    if adaptive !== nothing || gradient_seeds !== nothing || isfinite(fit.split_min_rms_gain)
         members = fit_image_buffer!(scratch.members, width, height)
         fill!(members, false)
         for index in queue
@@ -441,7 +447,7 @@ function fit_component!(detections, scratch, image, queue, fit, background;
             residual[i, j] = NaN
             owners[i, j] = -1
             clipped = true
-        elseif gradient_seeds !== nothing && value > cut && !members[i, j]
+        elseif (adaptive !== nothing || gradient_seeds !== nothing) && value > cut && !members[i, j]
             # The fit uses the current component and surrounding pixels below
             # the threshold. A neighboring component supplies its own spots.
             residual[i, j] = NaN
@@ -449,13 +455,15 @@ function fit_component!(detections, scratch, image, queue, fit, background;
             residual[i, j] = Float64(value) - background
         end
     end
-    if gradient_seeds === nothing
+    if adaptive !== nothing
+        fit_adaptive_flashes!(residual, owners, peaks, members, adaptive, scratch, queue, points, origin, clipped)
+    elseif gradient_seeds === nothing
         fit_residual_flashes!(residual, owners, peaks, fit, scratch, queue, points, origin, clipped)
     else
         fit_gradient_flashes!(residual, owners, peaks, members, fit, scratch,
                               queue, points, origin, gradient_seeds, clipped)
     end
-    if isfinite(fit.split_min_rms_gain) && !isempty(peaks)
+    if adaptive === nothing && isfinite(fit.split_min_rms_gain) && !isempty(peaks)
         original_count = length(peaks)
         split_flashes!(residual, owners, peaks, members, fit)
         if gradient_seeds !== nothing && length(peaks) > original_count

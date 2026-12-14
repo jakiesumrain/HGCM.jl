@@ -25,9 +25,9 @@ end
     return kernel, ox, oy
 end
 
-function split_score(patch, fit, p1, p2=p1)
+function split_score(patch, fit, p1, p2=p1; second_fit=fit, amplitude_floor=0.0)
     k1, x1, y1 = split_kernel(patch, fit, p1)
-    k2, x2, y2 = split_kernel(patch, fit, p2)
+    k2, x2, y2 = split_kernel(patch, second_fit, p2)
     pair = p1 != p2
     s1 = s2 = d1 = d2 = v1 = v2 = cross = 0.0
     @inbounds for y in axes(patch.pixels, 2), x in axes(patch.pixels, 1)
@@ -57,6 +57,14 @@ function split_score(patch, fit, p1, p2=p1)
     det = a*b - c*c
     det > eps(Float64)*max(1.0, a*b) || return 0.0, 0.0, 0.0
     a1, a2 = (b*r1 - c*r2)/det, (a*r2 - c*r1)/det
+    if amplitude_floor > 0 && min(a1, a2) < amplitude_floor
+        floor = amplitude_floor
+        first = max(floor, (r1 - c*floor) / a), floor
+        second = floor, max(floor, (r2 - c*floor) / b)
+        constrained_gain(x, y) = 2*(x*r1 + y*r2) - (a*x*x + 2*c*x*y + b*y*y)
+        first_gain, second_gain = constrained_gain(first...), constrained_gain(second...)
+        return first_gain >= second_gain ? (first..., first_gain) : (second..., second_gain)
+    end
     gain = a1*r1 + a2*r2
     return a1 > 0 && a2 > 0 && isfinite(gain) ? (a1, a2, gain) : (0.0, 0.0, 0.0)
 end
