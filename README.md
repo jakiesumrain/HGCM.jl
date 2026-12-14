@@ -4,6 +4,18 @@ HGCM finds electron flash centers in detector frames and returns one-based subpi
 positions. It implements the hybrid gradient–center-of-mass method described by
 DeWitt et al. [Paper and method](https://doi.org/10.1021/acs.jpca.2c06214)
 
+**Experimental options from [PR #16](https://github.com/jakiesumrain/HGCM.jl/pull/16).**
+Both options are off by default. Keep the fixed `:profile` fit as a reference
+and test each option separately on the same frames.
+
+| Option | When to try it | Main risk |
+| --- | --- | --- |
+| [Adaptive widths](#experimental-adaptive-width-fit) | Isolated flashes vary in width and the fixed fit splits broad ones. | A wide fit can absorb a neighbor. The adaptive pair test can miss a third flash. |
+| [Central recovery](#recover-flashes-near-the-detector-center) | A smooth central background may hide flashes. | Subtraction can erase real low-energy events or shift them outward. |
+
+See [how to validate these options](docs/parameter-selection.md#evaluate-the-experimental-options)
+and [which modes support live processing](docs/live-processing.md#experimental-options-during-acquisition).
+
 ## Start
 
 Use Julia 1.10 or newer. From the repository root, start Julia with this project.
@@ -59,8 +71,11 @@ to the original camera values. Keep both matrices unchanged during the call.
 
 ### Recover flashes near the detector center
 
-Use `CentralRecovery` to enable a second centroiding pass with a smooth local
-background. Set the one-based detector center and a replacement radius in pixels.
+**Experimental.** Use `CentralRecovery` to test how sensitive a central peak
+or hole is to smooth background subtraction. Start with `central_recovery=nothing`
+(the default). Repeat with the same fitter and a one-based detector center.
+The replacement radius is in pixels. A change in counts alone cannot establish
+which detections are real.
 
 ```julia
 recovery = CentralRecovery(; center=(477, 474), radius=26)
@@ -333,19 +348,32 @@ the results for quantitative spectra.
 
 ### Experimental adaptive-width fit
 
+Try this option if the fixed template splits broad, isolated flashes. Start
+with widths alone, then repeat with `split_gain=4.0` to test nearby pairs.
+The example explicitly disables the pair test for the first comparison.
+
 ```julia
 flash_fit = AdaptiveFlashFit(profile; min_amplitude=60.0, min_separation=2.0,
                              scales=0.85:0.05:1.25, bright_amplitude=200.0,
-                             radius=6, split_gain=4.0, gradient_warm_start=true)
+                             radius=6, split_gain=Inf, gradient_warm_start=true)
 settings = Settings(; threshold=28, min_area=2, overlap_area=40,
                      overlap_method=:adaptive_profile, flash_fit)
 ```
 
 The adaptive fitter chooses a width from scaled versions of the measured
-profile before subtracting a fitted flash. Near a bright flash it compares
-one adjustable-width profile with two jointly fitted profiles. Set
-`split_gain=Inf` to use adaptive widths with the pair test disabled.
-As with the other profile modes, fitted hits have `method=:profile`.
+profile before subtracting a fitted flash. Once you select `AdaptiveFlashFit`,
+its default `split_gain=4.0` enables a comparison of one adjustable-width
+profile with two jointly fitted profiles near a bright flash. The fixed
+`FlashFit` uses a separate option, `split_min_rms_gain`, which defaults to
+`Inf` (off). Both fitters report `method=:profile`, so save the fitter and
+its settings alongside the detections.
+
+**Missed neighbors.** With the adaptive pair test enabled, HGCM skips
+ordinary seeds within `radius` of a fitted flash at or above
+`bright_amplitude`. The pair test can add only one neighbor to that flash.
+In a [three-flash example](docs/parameter-selection.md#three-flashes-in-one-group),
+widths alone recovered all three flashes and the pair test returned two.
+This search radius is independent of the central recovery radius.
 
 **False detections on curved backgrounds.** Adaptive fitting applies to
 eligible groups across the detector, even when central recovery is off.

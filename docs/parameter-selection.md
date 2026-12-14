@@ -20,6 +20,69 @@ spot sizes. Keep the same frames and preprocessing when comparing settings.
    over each group in your analysis. `Detection.weight` records the peak signal
    or the sum of merged peak signals.
 
+## Evaluate the experimental options
+
+[PR #16](https://github.com/jakiesumrain/HGCM.jl/pull/16) added two independent
+options. Both are off by default. Use the same frames, dark correction,
+threshold, area cuts and measured template for each comparison.
+
+1. **Start with the fixed profile.** Save the settings, including whether
+   the fixed pair test is enabled. Record detections per frame and per radius.
+2. **Test width variation.** If isolated broad flashes produce extra hits,
+   try [adaptive widths](../README.md#experimental-adaptive-width-fit) with
+   `split_gain=Inf`. Repeat with a finite gain on known pairs and triples.
+   Include background-only frames to check for false hits on curved backgrounds.
+   Check the entire detector because every eligible group can change.
+3. **Test the central background separately.** Keep the fitter fixed and
+   compare [central recovery](../README.md#recover-flashes-near-the-detector-center)
+   off and on. Inject measured isolated flashes at the center, a few pixels
+   away and on both sides of the replacement radius. Use flat and sloping
+   backgrounds. Record missed flashes, extra hits and radial displacement.
+4. **Check the spectrum.** Keep center, rotation, quadrants, energy calibration
+   and inversion settings fixed. Compare per-shot yields before normalization
+   and inspect the Xe 4d dip and widths where applicable. Even with identical
+   outer detections, a regularized pBASEX fit can change higher-energy bins.
+
+### Three flashes in one group
+
+This noiseless example reproduces a limitation of the adaptive pair test at
+HGCM revision `40f623d`. A 400 ADU flash has two 120 ADU neighbors, each
+`d` pixels from its center. All amplitudes are above a flat 60 ADU background.
+The three flashes use the same Gaussian template with σ = 1.5 pixels.
+
+```julia
+using HGCM
+
+profile = [exp(-(x^2 + y^2) / (2 * 1.5^2)) for x in -5:5, y in -5:5]
+workspace = Workspace()
+for gain in (Inf, 4.0)
+    fit = AdaptiveFlashFit(profile; min_amplitude=60, min_separation=2,
+                           bright_amplitude=200, radius=6, split_gain=gain)
+    settings = Settings(; threshold=28, min_area=2, overlap_area=60,
+                         overlap_method=:adaptive_profile, flash_fit=fit)
+    for d in (4, 5, 6)
+        frame = fill(60.0, 109, 109)
+        for (x, amplitude) in ((55, 400), (55-d, 120), (55+d, 120))
+            frame[x-5:x+5, 50:60] .+= amplitude .* profile
+        end
+        hits = centroid!(Detection[], workspace, frame, settings; background=60)
+        println((gain, d, length(hits)))
+    end
+end
+```
+
+| Distance to each neighbor (px) | Injected | Widths only | Widths + 4 ADU pair test |
+| ---: | ---: | ---: | ---: |
+| 4 | 3 | 3 | 2 |
+| 5 | 3 | 3 | 2 |
+| 6 | 3 | 3 | 2 |
+
+Both neighbors fall within the bright flash's six-pixel search radius.
+The finite gain setting suppresses their independent seeds and allows the
+bright flash to add one companion. Other seeds can still produce detections
+elsewhere in the same group. This example demonstrates a failure mode.
+Its counts do not estimate the loss rate in measured data.
+
 ## Tune gradient splitting
 
 Set `overlap_method=:gradient` for this sweep. For profile fitting,
