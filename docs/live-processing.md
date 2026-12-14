@@ -160,6 +160,50 @@ The recovery row includes the change to buffered processing. These timings
 depend on hardware and frame occupancy. Compare the slow frames with your
 acquisition interval before enabling either option.
 
+### Effect of connected-group size on live latency
+
+On a Windows PC with a Core i7-8700K, we replayed 60 evenly spaced frames
+from each full recording. We preloaded the 1024 × 1024 frames, warmed each
+configuration, and ran three timed passes. The table summarizes the median
+of those three times for each frame. Timing includes clipped background
+estimation, HGCM detection, per-hit pBASEX tallying, and spectrum reduction.
+It excludes frame reads, compilation, basis preparation, transport, and
+plotting.
+
+Both recordings used HGCM `3ee44cc`, PBASEX `d063554`, Julia 1.12.4, four
+Julia workers, eight labeling strips, and one BLAS thread. To isolate the
+effect of the input frames, both runs used the same measured `187p75_ele`
+template and `matched_r512_k256_l2_sigma1p6.h5` pBASEX basis. Fixed profile
+fitting used a 28 ADU threshold, a minimum area of 2 pixels, a 40-pixel
+overlap area, a 60 ADU minimum fitted amplitude, a 2-pixel minimum
+separation, three fit passes, and four subpixel subdivisions.
+`early_seed_cutoff` and `gradient_warm_start` were enabled. Pair splitting
+and central recovery were disabled.
+
+| Recording | Median (ms) | 95th percentile (ms) | Slowest sampled frame (ms) | Median largest connected group (pixels) | Median groups sent to profile fitting |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `1705_1ms_ele` | 0.90 | 2.41 | 2.70 | 117 | 36 |
+| `187p75_ele` | 8.43 | 12.43 | 14.12 | 21,862 | 108 |
+
+The dense `187p75_ele` recording took 9.4 times as long at the median. Its
+largest connected group was about 188 times larger on a typical frame.
+HGCM gives independent groups to different workers. A single connected
+group stays with one worker so that overlapping flashes can share the fit
+residual. Median detection and per-hit tallying rose from 0.54 to 8.02 ms.
+The final pBASEX spectrum reduction took about 0.1 ms for either recording.
+
+With the measured `1705_1ms_ele` template, a 60-pixel overlap area, a 4 ADU
+split, gradient warm start disabled, and a 512-function Gaussian basis,
+the `1705_1ms_ele` replay took 1.21 ms at the median and 5.04 ms at the 95th
+percentile, close to the benchmark above.
+
+At 50 frames/s, the 20 ms frame interval exceeded all 60 per-frame medians
+for `187p75_ele`, with at least 5.88 ms of headroom in this sample. At 100
+frames/s, 17 of the 60 per-frame medians exceeded the 10 ms interval.
+The 50 frames/s result measures the processing budget. Establishing the
+end-to-end drop rate at a 4 Hz plot refresh also requires timing the live
+transport and plotting path.
+
 ## Measure latency across frame transitions
 
 The gradient merge grid is workspace scratch space. It clears the whole table
