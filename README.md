@@ -57,6 +57,24 @@ negative residuals without allocating a corrected frame. Thresholds, weights,
 gradients and profile fits use corrected values. The saturation limit applies
 to the original camera values. Keep both matrices unchanged during the call.
 
+### Recover flashes near the detector center
+
+Use `CentralRecovery` to enable a second centroiding pass with a smooth local
+background. Set the one-based detector center and a replacement radius in pixels.
+
+```julia
+recovery = CentralRecovery(; center=(477, 474), radius=26)
+background = clipped_background!(workspace, frame)
+centroid!(hits, workspace, frame, settings; background, central_recovery=recovery)
+```
+
+HGCM estimates the smooth slope from annular medians near the center. The
+background correction tapers from 23 to 38 pixels around the estimated slope
+center. A fixed circle around the supplied detector center determines which
+detections are replaced. HGCM retains the original detection records at or
+beyond that radius in their original order and appends corrected detections
+strictly inside the circle. This mode uses up to two passes per frame.
+
 ## Consume detections as they are finalized
 
 Use `foreach_detection!` to pass each detection directly to a consumer

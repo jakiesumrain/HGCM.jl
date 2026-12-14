@@ -691,3 +691,5 @@ end
     settings = Settings(; threshold=12, min_area=2, overlap_area=8, flash_fit=fit)
     @test isempty(centroid!(Detection[], Workspace(), dim, settings; background=60))
 end
+
+include("central_recovery.jl")

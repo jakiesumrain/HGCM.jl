@@ -1,6 +1,6 @@
 module HGCM
 
-export Settings, Workspace, ParallelWorkspace, Detection, FlashFit, AdaptiveFlashFit, centroid!,
+export Settings, Workspace, ParallelWorkspace, Detection, FlashFit, AdaptiveFlashFit, CentralRecovery, centroid!,
        foreach_detection!, foreach_detection_parallel!, clipped_background!
 
 include("flash_fit.jl")
@@ -267,17 +267,27 @@ end
     return side * center / (center - other)
 end
 
+include("central_recovery.jl")
+
 """
-    centroid!(detections, workspace, image, settings; background=0)
+    centroid!(detections, workspace, image, settings; background=0, central_recovery=nothing)
 
 Detect spots in one 2D frame indexed as `image[x, y]`. Replace the contents of
 `detections` with those spots and return the vector. The center of
 `image[1, 1]` is `(1.0, 1.0)`. Pass a finite scalar or a same-size matrix
 of finite offsets as `background`. Matrix subtraction uses Float64 and keeps
 the supplied image intact. Saturation always refers to the raw image.
+
+Pass a `CentralRecovery` to replace detections strictly inside its circle
+using a second pass with a smooth local background. Original detections at
+or outside the radius retain their values and order.
 """
 function centroid!(detections::Vector{Detection}, workspace::Workspace,
-                   image::AbstractMatrix{<:Real}, settings::Settings; background::Background=0)
+                   image::AbstractMatrix{<:Real}, settings::Settings; background::Background=0,
+                   central_recovery::Union{Nothing,CentralRecovery}=nothing)
+    if central_recovery !== nothing && !isempty(image)
+        return recover_centroids!(detections, workspace, image, settings, background, central_recovery)
+    end
     frame, offset = prepare_frame(image, settings, background)
     empty!(detections)
     centroid_frame!(detections, workspace, frame, settings, offset)
