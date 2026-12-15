@@ -526,8 +526,12 @@ end
 
 function flood_centroid!(detections, workspace, image, settings, cut, background)
     visited = reset_visited!(workspace, size(image))
+    # For UInt16 seeds, compare integers instead of converting each pixel.
+    # Floor preserves strict >, including fractional and out-of-range cuts.
+    seed_cut = image isa Matrix{UInt16} && cut isa Float64 ?
+               floor(Int, clamp(cut, -1.0, Float64(typemax(UInt16)))) : cut
     @inbounds for index in 1:length(image)
-        image[index] > cut && !visited[index] || continue
+        image[index] > seed_cut && !visited[index] || continue
         moments = trace_component!(workspace, image, index, cut, background)
         length(workspace.queue) >= settings.min_area || continue
         append_traced!(detections, workspace, image, settings, background, moments...)

@@ -523,6 +523,20 @@ end
     @test_throws ArgumentError Settings(threshold=NaN, overlap_area=20)
 end
 
+@testset "Stock UInt16 seeds use the same strict cut as the floating scan" begin
+    image = UInt16[0 0 3 0 65535; 1 0 5 0 65534; 2 0 6 0 0]
+    settings = Settings(threshold=1, min_area=1, overlap_area=length(image)+1)
+    ws = Workspace(labeling=:stock)
+    for cut in (-1e20, -0.25, 0.0, 0.5, prevfloat(5.0), 5.0, nextfloat(5.0),
+                65534.75, 65535.0, 65536.0, 1e20)
+        background = cut - settings.threshold
+        expected = centroid!(Detection[], ws, Float64.(image), settings; background)
+        actual = centroid!(Detection[], ws, image, settings; background)
+        @test isequal(actual, expected)
+        @test sum(h -> h.area, actual; init=0) == count(>(cut), image)
+    end
+end
+
 @testset "Strip seams join components before area filtering" begin
     image = fill(UInt16(100), 10, 6)
     image[9, :] .= 115
