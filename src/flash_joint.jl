@@ -95,11 +95,12 @@ function fit_joint_amplitudes!(residual, owners, peaks, fit, total, n, cache::No
     return total
 end
 
-function refine_joint_positions!(residual, owners, peaks, members, fit, total, n)
+function refine_joint_positions!(residual, owners, peaks, members, fit, total, n, cache)
     changed = false
     for (i, peak) in enumerate(peaks)
         qx, qy = peak.qx, peak.qy
-        a, gain, sumk = joint_score(residual, fit, qx, qy, total, n, peak.amplitude)
+        clean = cache !== nothing && clean_joint_trials(residual, fit, peak)
+        a, gain, sumk = score_joint_trial(clean, residual, fit, qx, qy, total, n, peak.amplitude)
         update_residual!(residual, fit, peak, 1)
         total += peak.amplitude*sumk
         owners[anchor(qx, fit), anchor(qy, fit)] = 0
@@ -107,7 +108,7 @@ function refine_joint_positions!(residual, owners, peaks, members, fit, total, n
         while step > 0
             for (x, y) in trial_positions(qx, qy, step)
                 joint_center_allowed(owners, members, peaks, fit, x, y) || continue
-                trial_a, trial_gain, trial_sum = joint_score(residual, fit, x, y, total, n)
+                trial_a, trial_gain, trial_sum = score_joint_trial(clean, residual, fit, x, y, total, n)
                 if trial_gain > gain
                     qx, qy, a, gain, sumk = x, y, trial_a, trial_gain, trial_sum
                 end
@@ -163,7 +164,7 @@ function fit_gradient_flashes!(residual, owners, peaks, members, fit, scratch,
     end
     total = fit_joint_amplitudes!(residual, owners, peaks, fit, total, n, cache)
     for _ in 1:fit.passes
-        total, changed = refine_joint_positions!(residual, owners, peaks, members, fit, total, n)
+        total, changed = refine_joint_positions!(residual, owners, peaks, members, fit, total, n, cache)
         total = fit_joint_amplitudes!(residual, owners, peaks, fit, total, n, cache)
         changed || break
     end

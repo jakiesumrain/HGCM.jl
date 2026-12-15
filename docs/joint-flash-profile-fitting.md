@@ -445,7 +445,7 @@ of 32 sweeps per solve.
 
 The optimized solver can read two consecutive templates together when
 their windows share no pixels. This shortcut applies to matching windows
-with 13 visible columns, the usual width for a padded 11-pixel profile.
+with 13 columns inside the image, the usual width for a padded 11-pixel profile.
 Each dot product uses the original pixel order and its own mask. Other
 window sizes and overlapping windows use one dot product at a time.
 
@@ -455,6 +455,31 @@ but the residual sum changes by $-\Delta a_i S_i$. HGCM updates that sum
 before it calculates the second amplitude. This keeps the same sequence
 of decisions as the reference solver. Reading windows together does
 not enable the one-versus-two flash test.
+
+### Skip multiplications by zero
+
+An 11 × 11 measured profile can have a ring of zeros around its edge.
+That leaves nine samples along each axis. Interpolation can spread
+those samples over ten pixels when HGCM shifts the profile. The fit
+still uses a padded 13 × 13 window.
+
+When you build an optimized `FlashFit`, HGCM checks every shifted
+template. If each one is exactly zero outside its proposed 10 × 10
+box, the solver can use 100 terms instead of 169 for the dot product
+on a complete window. The box moves with the subpixel shift. Even one
+nonzero coefficient outside a box disables this shortcut. Other template
+sizes and windows cut by the image edge keep their full available extent.
+
+HGCM still counts visible pixels across the original window. It also
+uses the original window for the mask, residual update and overlap check.
+This optimization does not change the calibration or impose a new
+intensity cutoff.
+
+During position refinement, all trial windows fit inside the starting
+window plus one pixel on each side. HGCM checks this larger region once
+per flash and pass. If all pixels are inside the image and finite, it can
+reuse the stored template sums for each trial. If any pixel is missing,
+the solver checks each trial separately.
 
 HGCM rebuilds the cache for each new amplitude solve, including after
 position changes, pruning or accepted pair splits. Each workspace allocates

@@ -181,6 +181,65 @@ end
     end
 end
 
+@testset "Joint fitting skips only verified zero weights" begin
+    profile = zeros(11, 11)
+    profile[2:10, 2:10] .= [exp(-(x^2+2y^2)/8) for x in -4:4, y in -4:4]
+    tail = copy(profile)
+    tail[1, 6] = 1e-30
+    @test !FlashFit(profile; min_amplitude=5).compact_joint
+    @test !FlashFit(tail; min_amplitude=5, joint_solver=:optimized).compact_joint
+    @test !FlashFit(ones(9, 11); min_amplitude=5, joint_solver=:optimized).compact_joint
+    for grid in (1, 3, 4)
+        fit = FlashFit(profile; min_amplitude=5, subpixels=grid, joint_solver=:optimized)
+        @test fit.compact_joint
+        for masked in (false, true)
+            residual = [sin(x+y) + x/5 for x in 1:42, y in 1:20]
+            masked && (residual[10, 9] = NaN)
+            total, n = HGCM.joint_residual_stats(residual)
+            for dx in 0:grid-1, dy in 0:grid-1
+                # Use different phases in the two windows.
+                a = HGCM.FittedFlash(10grid+dx, 10grid+dy, 7.5)
+                b = HGCM.FittedFlash(30grid-dx, 10grid-dy, 9.0)
+                wa = HGCM.joint_window(residual, fit, a, n, 1)
+                wb = HGCM.joint_window(residual, fit, b, n, 2)
+                @test wa.compact && wb.compact && HGCM.joint_pair_allowed(wa, wb)
+                products = HGCM.joint_products(residual, fit, wa, wb)
+                for (peak, window, product) in zip((a, b), (wa, wb), products)
+                    expected = HGCM.joint_score(residual, fit, peak.qx, peak.qy, total, n, peak.amplitude)
+                    @test HGCM.cached_joint_score(residual, fit, window, total, n, peak.amplitude) === expected
+                    @test HGCM.joint_amplitude(product, window.sumk, window.norm2,
+                                               total, n, peak.amplitude) === expected
+                    clean = HGCM.clean_joint_trials(residual, fit, peak)
+                    @test clean == !window.masked
+                    @test HGCM.score_joint_trial(clean, residual, fit, peak.qx, peak.qy,
+                                                 total, n, peak.amplitude) === expected
+                end
+            end
+        end
+    end
+
+    # The current template is clear, but a shifted trial can reach the mask.
+    fit = FlashFit(profile; min_amplitude=5, joint_solver=:optimized)
+    residual = ones(20, 20)
+    residual[17, 10] = NaN
+    peak = HGCM.FittedFlash(40, 40, 1.0)
+    @test !HGCM.clean_joint_trials(residual, fit, peak)
+    edge = HGCM.FittedFlash(4, 40, 1.0)
+    @test !HGCM.clean_joint_trials(residual, fit, edge)
+    @test !HGCM.joint_window(residual, fit, edge, 399, 1).compact
+
+    # Only 81 pixels are visible. This is enough for a 10×10 box but
+    # below the minimum of 85 for the original 13×13 window.
+    fill!(residual, NaN)
+    residual[6:14, 6:14] .= profile[2:10, 2:10]
+    total, n = HGCM.joint_residual_stats(residual)
+    window = HGCM.joint_window(residual, fit, peak, n, 1)
+    @test window.compact && window.masked
+    @test iszero(window.norm2)
+    @test HGCM.cached_joint_score(residual, fit, window, total, n, peak.amplitude) ===
+          HGCM.joint_score(residual, fit, peak.qx, peak.qy, total, n, peak.amplitude)
+end
+
 @testset "Adaptive flash-profile fitting" begin
     profile = [exp(-(x^2 + y^2) / (2*1.7^2)) for x in -8:8, y in -8:8]
     flash(cx, cy, width, amplitude) = [

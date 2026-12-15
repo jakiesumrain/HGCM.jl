@@ -14,6 +14,7 @@ struct JointWindow
     sumk::Float64
     norm2::Float64
     masked::Bool
+    compact::Bool
 end
 
 function joint_window(residual, fit, peak, n, index)
@@ -33,7 +34,8 @@ function joint_window(residual, fit, peak, n, index)
     end
     area = length(cols)*length(rows)
     norm2 = visible < max(3, cld(area, 2)) ? 0.0 : squares - sumk*sumk/n
-    return JointWindow(index, px, py, left, top, cols, rows, sumk, norm2, visible < area)
+    compact = fit.compact_joint && length(cols) == JOINT_FAST_WIDTH && length(rows) == JOINT_FAST_WIDTH
+    return JointWindow(index, px, py, left, top, cols, rows, sumk, norm2, visible < area, compact)
 end
 
 @inline function cached_joint_score(residual, fit, window, total, n, current)
@@ -41,7 +43,11 @@ end
     kernel = fit.kernels[window.phase_x, window.phase_y].pixels
     product = 0.0
     # Accumulate in the reference order, including at cropped detector edges.
-    if window.masked
+    if window.compact
+        x0 = joint_start(window.phase_x, grid_size(fit))
+        y0 = joint_start(window.phase_y, grid_size(fit))
+        product = compact_product(residual, kernel, window.left, window.top, x0, y0, window.masked)
+    elseif window.masked
         @inbounds for y in window.rows, x in window.cols
             value = residual[window.left+x, window.top+y]
             isfinite(value) || continue
@@ -87,25 +93,73 @@ end
            (abs(a.left - b.left) >= length(a.cols) || abs(a.top - b.top) >= length(a.rows))
 end
 
+# For the common 11×11 profile, a zero outer ring leaves nine samples
+# per axis. Bilinear interpolation can extend them by one sample. Negative
+# phases extend left or up, and the other phases extend right or down.
+const JOINT_SUPPORT = 10
+@inline joint_start(phase, n) = phase <= n ÷ 2 ? 2 : 3
+
+# Check the actual shifted kernels once per calibration. Even one nonzero
+# weight outside the proposed box disables this shortcut for the entire fit.
+function compact_joint_kernels(kernels)
+    size(first(kernels).pixels) == (JOINT_FAST_WIDTH, JOINT_FAST_WIDTH) || return false
+    n = size(kernels, 1)
+    for py in axes(kernels, 2), px in axes(kernels, 1)
+        kernel = kernels[px, py].pixels
+        x0, y0 = joint_start(px, n), joint_start(py, n)
+        for y in axes(kernel, 2), x in axes(kernel, 1)
+            0 <= x-x0 < JOINT_SUPPORT && 0 <= y-y0 < JOINT_SUPPORT && continue
+            iszero(kernel[x, y]) || return false
+        end
+    end
+    return true
+end
+
+@inline function compact_product(residual, kernel, left, top, x0, y0, masked)
+    product = 0.0
+    if masked
+        @inbounds for dy in 0:(JOINT_SUPPORT-1), dx in 0:(JOINT_SUPPORT-1)
+            x, y = x0+dx, y0+dy
+            z = residual[left+x, top+y]
+            product += kernel[x, y]*ifelse(isfinite(z), z, 0.0)
+        end
+    else
+        @inbounds for dy in 0:(JOINT_SUPPORT-1), dx in 0:(JOINT_SUPPORT-1)
+            x, y = x0+dx, y0+dy
+            product += kernel[x, y]*residual[left+x, top+y]
+        end
+    end
+    return product
+end
+
 @inline function joint_products(residual, fit, a, b)
+    if a.compact && b.compact
+        n = grid_size(fit)
+        ax, ay = joint_start(a.phase_x, n), joint_start(a.phase_y, n)
+        bx, by = joint_start(b.phase_x, n), joint_start(b.phase_y, n)
+        return paired_products(residual, fit, a, b, ax, ay, bx, by, JOINT_SUPPORT, Val(JOINT_SUPPORT))
+    end
+    x, y = first(a.cols), first(a.rows)
+    return paired_products(residual, fit, a, b, x, y, x, y, length(a.rows), Val(JOINT_FAST_WIDTH))
+end
+
+@inline function paired_products(residual, fit, a, b, ax, ay, bx, by, height, ::Val{N}) where {N}
     ka = fit.kernels[a.phase_x, a.phase_y].pixels
     kb = fit.kernels[b.phase_x, b.phase_y].pixels
     p = q = 0.0
     # Mask each lane separately before multiplication so NaNs cannot spread.
     if a.masked || b.masked
-        @inbounds for y in a.rows, dx in 0:(JOINT_FAST_WIDTH-1)
-            x = first(a.cols) + dx
-            za = residual[a.left+x, a.top+y]
-            zb = residual[b.left+x, b.top+y]
-            p += ka[x, y]*ifelse(isfinite(za), za, 0.0)
-            q += kb[x, y]*ifelse(isfinite(zb), zb, 0.0)
+        @inbounds for dy in 0:(height-1), dx in 0:(N-1)
+            za = residual[a.left+ax+dx, a.top+ay+dy]
+            zb = residual[b.left+bx+dx, b.top+by+dy]
+            p += ka[ax+dx, ay+dy]*ifelse(isfinite(za), za, 0.0)
+            q += kb[bx+dx, by+dy]*ifelse(isfinite(zb), zb, 0.0)
         end
         return p, q
     end
-    @inbounds for y in a.rows, dx in 0:(JOINT_FAST_WIDTH-1)
-        x = first(a.cols) + dx
-        p += ka[x, y]*residual[a.left+x, a.top+y]
-        q += kb[x, y]*residual[b.left+x, b.top+y]
+    @inbounds for dy in 0:(height-1), dx in 0:(N-1)
+        p += ka[ax+dx, ay+dy]*residual[a.left+ax+dx, a.top+ay+dy]
+        q += kb[bx+dx, by+dy]*residual[b.left+bx+dx, b.top+by+dy]
     end
     return p, q
 end
@@ -158,4 +212,43 @@ function fit_joint_amplitudes!(residual, owners, peaks, fit, total, n, cache::Ve
         largest <= tolerance && break
     end
     return total
+end
+
+# The sum of all refinement steps is at most one pixel on each axis.
+# Check the union of the possible trial windows once, including the halo.
+@inline function clean_joint_trials(residual, fit, peak)
+    w, h = size(fit.kernels[1].pixels)
+    x, y = anchor(peak.qx, fit), anchor(peak.qy, fit)
+    rx, ry = w÷2 + 1, h÷2 + 1
+    if x <= rx || y <= ry || x+rx > size(residual, 1) || y+ry > size(residual, 2)
+        return false
+    end
+    @inbounds for j in y-ry:y+ry, i in x-rx:x+rx
+        isfinite(residual[i, j]) || return false
+    end
+    return true
+end
+
+@inline function score_joint_trial(clean, residual, fit, qx, qy, total, n, current=0.0)
+    clean || return joint_score(residual, fit, qx, qy, total, n, current)
+    px, py = phase(qx, fit), phase(qy, fit)
+    k = fit.kernels[px, py]
+    kernel = k.pixels
+    w, h = size(kernel)
+    left, top = anchor(qx, fit) - w÷2 - 1, anchor(qy, fit) - h÷2 - 1
+    product = 0.0
+    if fit.compact_joint
+        x0, y0 = joint_start(px, grid_size(fit)), joint_start(py, grid_size(fit))
+        product = compact_product(residual, kernel, left, top, x0, y0, false)
+    else
+        @inbounds for y in 1:h, x in 1:w
+            product += kernel[x, y]*residual[left+x, top+y]
+        end
+    end
+    # The prefix uses the same pixel order as joint_score. Center with the
+    # group's visible count, which may differ from the size of this kernel.
+    sumk, squares = k.prefix[end]
+    norm2 = squares - sumk*sumk/n
+    norm2 <= eps(Float64) && return 0.0, 0.0, sumk
+    return joint_amplitude(product, sumk, norm2, total, n, current)
 end

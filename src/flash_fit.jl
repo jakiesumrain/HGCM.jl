@@ -113,6 +113,7 @@ struct FlashFit{N}
     early_seed_cutoff::Bool
     gradient_warm_start::Bool
     optimized_joint::Bool
+    compact_joint::Bool
     split_min_rms_gain::Float64
 
     function FlashFit(profile::AbstractMatrix{<:Real}; min_amplitude,
@@ -137,9 +138,10 @@ struct FlashFit{N}
         kernels = [FlashKernel(shifted_profile(template, dx / n, dy / n)) for dx in offsets, dy in offsets]
         trial_plans = n == 4 ? [FlashTrialPlan(kernels, x, y, step) for x in offsets, y in offsets, step in 1:2] :
                       Array{FlashTrialPlan}(undef, 0, 0, 0)
+        compact = joint_solver === :optimized && compact_joint_kernels(kernels)
         return new{n}(kernels, trial_plans, min_amplitude, min_separation, passes,
                       saturation, early_seed_cutoff, gradient_warm_start,
-                      joint_solver === :optimized, split_min_rms_gain)
+                      joint_solver === :optimized, compact, split_min_rms_gain)
     end
 end
 
