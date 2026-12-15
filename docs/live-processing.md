@@ -1,5 +1,17 @@
 # Process frames during acquisition
 
+Use Julia 1.12 or newer for both setup and acquisition. Follow the
+[quick start](../README.md#quick-start) in the HGCM checkout before
+launching a worker. For a managed worker that uses
+`--compiled-modules=existing`, build the cache with the worker's Julia
+installation and depot.
+
+HGCM uses PrecompileTools to exercise background estimation, intensity
+moments and fixed-profile fitting on synthetic UInt16 frames during package
+precompilation. Run one representative frame through the complete live
+workflow before acquisition. The worker still needs to prepare the pBASEX
+response table and can compile methods for its own callback types.
+
 Reuse one `Workspace` for successive frames handled by the same caller. Pass
 one frame matrix per call. Use `centroid!` when you need to save the detections
 or pass the full list to another function. Use `foreach_detection!` when a
