@@ -283,7 +283,10 @@ function score_flash_trials(residual, fit::FlashFit{4}, cx, cy, step)
         if isfinite(data[lane].value)
             flash_score(data[lane].value, product[lane].value, plan.total[lane], plan.variance[lane], w*h)
         else
-            fit_flash_at(residual, fit, positions[lane]...)
+            # The batched sum already found a masked pixel. Skip the unmasked rescan.
+            x, y = positions[lane]
+            kernel = fit.kernels[phase(x, fit), phase(y, fit)].pixels
+            fit_masked_flash(residual, kernel, left + plan.offset_x[lane], top + plan.offset_y[lane])
         end
     end
 end
@@ -411,7 +414,7 @@ function refit_flashes!(residual, owners, peaks, fit)
 end
 
 function fit_component!(detections, scratch, image, queue, fit, background;
-                        gradient_seeds=nothing, cut=Inf, adaptive=nothing)
+                        cut, gradient_seeds=nothing, adaptive=nothing)
     points = CartesianIndices(image)
     first_point = points[first(queue)]
     xlo = xhi = first_point[1]
@@ -431,13 +434,10 @@ function fit_component!(detections, scratch, image, queue, fit, background;
     peaks = empty!(scratch.peaks)
     n = grid_size(fit)
     origin = CartesianIndex(xlo-1, ylo-1)
-    members = nothing
-    if adaptive !== nothing || gradient_seeds !== nothing || isfinite(fit.split_min_rms_gain)
-        members = fit_image_buffer!(scratch.members, width, height)
-        fill!(members, false)
-        for index in queue
-            members[points[index] - origin] = true
-        end
+    members = fit_image_buffer!(scratch.members, width, height)
+    fill!(members, false)
+    for index in queue
+        members[points[index] - origin] = true
     end
     clipped = false
     for y in ylo:yhi, x in xlo:xhi
@@ -447,8 +447,8 @@ function fit_component!(detections, scratch, image, queue, fit, background;
             residual[i, j] = NaN
             owners[i, j] = -1
             clipped = true
-        elseif (adaptive !== nothing || gradient_seeds !== nothing) && value > cut && !members[i, j]
-            # The fit uses the current component and surrounding pixels below
+        elseif value > cut && !members[i, j]
+            # The fit uses the current component and surrounding pixels at or below
             # the threshold. A neighboring component supplies its own spots.
             residual[i, j] = NaN
         else

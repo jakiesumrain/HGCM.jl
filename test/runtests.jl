@@ -693,3 +693,29 @@ end
 end
 
 include("central_recovery.jl")
+
+@testset "Fixed profiles ignore bright pixels in a neighboring group" begin
+    profile = [exp(-(x*x + y*y)/4.5) for x in -5:5, y in -5:5]
+    frame = fill(60.0, 41, 41)
+    frame[10:20, 16:26] .+= 160 .* profile
+    frame[18:28, 16:26] .+= 100 .* profile
+    parallel = ParallelWorkspace(workers=2, tiles=4)
+    for gain in (Inf, 4.0), warm in (false, true)
+        fit = FlashFit(profile; min_amplitude=60, min_separation=2,
+                      gradient_warm_start=warm, split_min_rms_gain=gain)
+        settings = Settings(threshold=28, min_area=2, overlap_area=2, flash_fit=fit)
+        expected = centroid!(Detection[], Workspace(), frame, settings; background=60)
+        @test [(h.x, h.y, h.area, h.method) for h in expected] ==
+              [(15.0, 21.0, 21, :profile), (23.0, 21.0, 21, :profile)]
+        for bg in (60, fill(60.0, size(frame)))
+            for labeling in (:stock, :runs, :tiled)
+                ws = Workspace(; labeling, tiles=4)
+                @test centroid!(Detection[], ws, frame, settings; background=bg) == expected
+            end
+            buckets = [Detection[], Detection[]]
+            foreach_detection_parallel!([h -> push!(v,h) for v in buckets],
+                                        parallel, frame, settings; background=bg)
+            @test vcat(buckets...) == expected
+        end
+    end
+end
