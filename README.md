@@ -16,6 +16,16 @@ and test each option separately on the same frames.
 See [how to validate these options](docs/parameter-selection.md#evaluate-the-experimental-options)
 and [which modes support live processing](docs/live-processing.md#experimental-options-during-acquisition).
 
+## Interactive undergraduate guide
+
+Download the [HTML guide](docs/undergraduate-guide.html) and open it in a
+browser. If you have a local checkout, open `docs/undergraduate-guide.html`
+directly. The figures work offline without Julia.
+
+Start by moving two simulated flashes closer together. Compare the centers
+that five HGCM configurations return. Then explore the measured Xe 4d
+spectrum and see how the overlap threshold affects the result.
+
 ## Start
 
 Use Julia 1.10 or newer. From the repository root, start Julia with this project.
