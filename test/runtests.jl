@@ -205,6 +205,12 @@ end
                 @test wa.compact && wb.compact && HGCM.joint_pair_allowed(wa, wb)
                 products = HGCM.joint_products(residual, fit, wa, wb)
                 for (peak, window, product) in zip((a, b), (wa, wb), products)
+                    for sign in (-1, 1)
+                        full, compact = copy(residual), copy(residual)
+                        HGCM.update_residual!(full, fit, peak, sign)
+                        HGCM.update_joint_residual!(compact, fit, window, -sign*peak.amplitude)
+                        @test isequal(compact, full)
+                    end
                     expected = HGCM.joint_score(residual, fit, peak.qx, peak.qy, total, n, peak.amplitude)
                     @test HGCM.cached_joint_score(residual, fit, window, total, n, peak.amplitude) === expected
                     @test HGCM.joint_amplitude(product, window.sumk, window.norm2,
@@ -238,6 +244,34 @@ end
     @test iszero(window.norm2)
     @test HGCM.cached_joint_score(residual, fit, window, total, n, peak.amplitude) ===
           HGCM.joint_score(residual, fit, peak.qx, peak.qy, total, n, peak.amplitude)
+end
+
+@testset "Joint updates at the boundary of two shifted boxes" begin
+    profile = zeros(11, 11)
+    profile[2:10, 2:10] .= [exp(-(x^2+y^2)/8) for x in -4:4, y in -4:4]
+    fit = FlashFit(profile; min_amplitude=3, joint_solver=:optimized)
+    cache = HGCM.JointWindow[]
+    for gap in (10, 11, 12), horizontal in (true, false), masked in (true, false)
+        # The first phase extends right (or down), the second left (or up).
+        # At gap 10 the boxes share one column (or row). At 11 they touch.
+        dx, dy = horizontal ? (gap, 0) : (0, gap)
+        x, y = 9+dx, 9+dy
+        peaks = [HGCM.FittedFlash(37, 37, 15.0), HGCM.FittedFlash(4x-1, 4y-1, 20.0)]
+        residual = [7 + sin(i+j) + 60exp(-((i-9)^2+(j-9)^2)/6) +
+                    90exp(-((i-x)^2+(j-y)^2)/5) for i in 1:30, j in 1:30]
+        masked && (residual[x, y+1] = NaN)
+        owners = zeros(Int, size(residual))
+        owners[9, 9], owners[x, y] = 1, 2
+        total, n = HGCM.joint_residual_stats(residual)
+        expected, reference = copy(residual), copy(peaks)
+        old = HGCM.fit_joint_amplitudes!(expected, owners, reference, fit, total, n, nothing)
+        new = HGCM.fit_joint_amplitudes!(residual, owners, peaks, fit, total, n, cache)
+        @test cache[1].compact && cache[2].compact
+        @test HGCM.joint_pair_allowed(cache[1], cache[2]) == (gap >= 11)
+        @test old === new
+        @test isequal(peaks, reference)
+        @test isequal(residual, expected)
+    end
 end
 
 @testset "Compact split scores retain the full patch background" begin

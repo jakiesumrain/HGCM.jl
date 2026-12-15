@@ -87,6 +87,17 @@ end
 @inline function update_joint_residual!(residual, fit, window, delta)
     kernel = fit.kernels[window.phase_x, window.phase_y].pixels
     # Only independent writes are vectorized. Masked pixels stay NaN.
+    if window.compact
+        # The calibration verified exact zeros outside this shifted box.
+        # Use the same pixels for the residual write as for the dot product.
+        x0 = joint_start(window.phase_x, grid_size(fit))
+        y0 = joint_start(window.phase_y, grid_size(fit))
+        @inbounds for dy in 0:(JOINT_SUPPORT-1), dx in 0:(JOINT_SUPPORT-1)
+            x, y = x0+dx, y0+dy
+            residual[window.left+x, window.top+y] += (-delta)*kernel[x, y]
+        end
+        return nothing
+    end
     if length(window.cols) == JOINT_FAST_WIDTH
         @inbounds for y in window.rows, dx in 0:(JOINT_FAST_WIDTH-1)
             x = first(window.cols) + dx
@@ -105,6 +116,13 @@ end
 # Disjoint windows can read the same residual before either amplitude is
 # updated. Use the same shape so both dot products keep their pixel order.
 @inline function joint_pair_allowed(a, b)
+    if a.compact && b.compact
+        # The phase can move one box one pixel closer to the other.
+        # With strictly more than one box width between anchors, even
+        # the closest pair of boxes cannot share a pixel.
+        return a.norm2 > eps(Float64) && b.norm2 > eps(Float64) &&
+               (abs(a.left-b.left) > JOINT_SUPPORT || abs(a.top-b.top) > JOINT_SUPPORT)
+    end
     return length(a.cols) == JOINT_FAST_WIDTH && a.norm2 > eps(Float64) && b.norm2 > eps(Float64) &&
            a.cols == b.cols && a.rows == b.rows &&
            (abs(a.left - b.left) >= length(a.cols) || abs(a.top - b.top) >= length(a.rows))

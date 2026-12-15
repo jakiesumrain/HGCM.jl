@@ -443,11 +443,13 @@ candidate sees this change even when the two templates overlap.
 Both solvers use the same visibility checks, stopping tolerance and limit
 of 32 sweeps per solve.
 
-The optimized solver can read two consecutive templates together when
-their windows share no pixels. This shortcut applies to matching windows
-with 13 columns inside the image, the usual width for a padded 11-pixel profile.
-Each dot product uses the original pixel order and its own mask. Other
-window sizes and overlapping windows use one dot product at a time.
+The optimized solver can read two consecutive templates together if
+neither update can change a pixel used by the other dot product.
+For matching windows with 13 columns inside the image, HGCM first
+needs to know which pixels can have nonzero weights. It uses the full
+window unless it has verified a smaller box as described below.
+Each dot product uses the original pixel order and its own mask.
+HGCM reads the templates one at a time when it cannot prove independence.
 
 Even two distant flashes share the same background. Suppose the first
 amplitude changes by $\Delta a_i$. The second dot product is still valid,
@@ -470,10 +472,26 @@ on a complete window. The box moves with the subpixel shift. Even one
 nonzero coefficient outside a box disables this shortcut. Other template
 sizes and windows cut by the image edge keep their full available extent.
 
-HGCM still counts visible pixels across the original window. It also
-uses the original window for the mask, residual update and overlap check.
-This optimization does not change the calibration or impose a new
-intensity cutoff.
+When the amplitude changes by $\Delta a_i$, each residual pixel changes
+by $-\Delta a_i K_i$. Outside the verified box, $K_i$ is zero. HGCM
+therefore updates only the same 100 pixels during amplitude sweeps.
+It still counts visible pixels and checks the mask across the original
+169 pixels. A faint nonzero tail keeps the full calculation.
+
+The box can start at column 2 or 3 of the padded template. Suppose the
+anchor pixels of two flashes are 11 columns apart. Even if the first
+box shifts toward the second, their starting columns are at least 10
+columns apart. The two 10-column boxes cannot share a pixel.
+
+| Anchor separation along one axis | Closest possible starts | Can HGCM read the boxes together? |
+|---|---|---|
+| 10 pixels | 9 pixels apart | Only if the other axis separates them |
+| 11 pixels | 10 pixels apart | Yes |
+| 12 pixels | 11 pixels apart | Yes |
+
+This check applies only to two usable, complete windows with verified
+boxes. It controls the order of reads. It does not change the minimum
+separation for accepting two flashes.
 
 During position refinement, all trial windows fit inside the starting
 window plus one pixel on each side. HGCM checks this larger region once
