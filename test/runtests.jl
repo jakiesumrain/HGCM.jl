@@ -719,3 +719,42 @@ include("central_recovery.jl")
         end
     end
 end
+
+@testset "Masked prefix and SIMD scores match an ordered scalar scan" begin
+    profile = [exp(-(x*x + 1.5y*y)/4.5) for x in -4:4, y in -3:3]
+    image = [40cos(x/2) + 7sin(y) for x in 1:25, y in 1:23]
+    for n in (3, 4)
+        fit = FlashFit(profile; min_amplitude=1, subpixels=n)
+        w, h = size(first(fit.kernels).pixels)
+        # A full-window scalar reference always sums the surviving weights
+        # from scratch, including when no samples are missing.
+        function reference(frame, qx, qy)
+            k = fit.kernels[HGCM.phase(qx, fit), HGCM.phase(qy, fit)].pixels
+            x = HGCM.anchor(qx, fit) - w÷2 - 1
+            y = HGCM.anchor(qy, fit) - h÷2 - 1
+            return HGCM.fit_masked_flash(frame, k, x, y)
+        end
+        frame = copy(image)
+        patch = view(frame, 13-w÷2:13+w÷2, 12-h÷2:12+h÷2)
+        for i in 1:length(patch)
+            copyto!(frame, image)
+            patch[i] = isodd(i) ? NaN : Inf
+            qx, qy = n*13, n*12
+            @test HGCM.fit_flash_at(frame, fit, qx, qy) === reference(frame, qx, qy)
+            for step in (n == 4 ? (1, 2) : (1,))
+                expected = map(p -> reference(frame, p...), HGCM.trial_positions(qx, qy, step))
+                @test HGCM.score_flash_trials(frame, fit, qx, qy, step) === expected
+            end
+        end
+        # Cross the minimum-visibility threshold in only some lanes.
+        for masked in (length(patch)÷2, length(patch)÷2 + 1, length(patch))
+            copyto!(frame, image)
+            patch[1:masked] .= NaN
+            for dx in 0:n-1, dy in 0:n-1
+                qx, qy = n*13+dx, n*12+dy
+                expected = map(p -> reference(frame, p...), HGCM.trial_positions(qx, qy, 1))
+                @test HGCM.score_flash_trials(frame, fit, qx, qy, 1) === expected
+            end
+        end
+    end
+end

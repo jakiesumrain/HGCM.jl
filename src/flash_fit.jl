@@ -18,6 +18,7 @@ struct FlashTrialPlan
     total::NTuple{8,Float64}
     variance::NTuple{8,Float64}
     weights::Vector{FlashTrialVector}
+    row_prefix::Vector{NTuple{2,NTuple{8,Float64}}}
 end
 
 @inline function trial_positions(cx, cy, step)
@@ -35,21 +36,30 @@ function FlashTrialPlan(kernels, cx, cy, step)
         kernels[mod(x + middle, n) + 1, mod(y + middle, n) + 1]
     end
     weights = [map(kernel -> VecElement(kernel.pixels[i]), trials) for i in eachindex(kernels[1].pixels)]
-    return FlashTrialPlan(dx, dy, map(k -> k.total, trials), map(k -> k.variance, trials), weights)
+    w, h = size(first(trials).pixels)
+    row_prefix = [(map(k -> k.prefix[row*w+1][1], trials),
+                   map(k -> k.prefix[row*w+1][2], trials)) for row in 0:h-1]
+    return FlashTrialPlan(dx, dy, map(k -> k.total, trials), map(k -> k.variance, trials),
+                          weights, row_prefix)
 end
 
 struct FlashKernel
     pixels::Matrix{Float64}
     total::Float64
     variance::Float64
+    # Ordered sums through each pixel, including the empty prefix at index 1.
+    prefix::Vector{NTuple{2,Float64}}
 
     function FlashKernel(pixels)
         total = squares = 0.0
-        for k in pixels
+        prefix = Vector{NTuple{2,Float64}}(undef, length(pixels)+1)
+        prefix[1] = (0.0, 0.0)
+        for (i, k) in enumerate(pixels)
             total += k
             squares += k*k
+            prefix[i+1] = (total, squares)
         end
-        return new(pixels, total, squares - total*total/length(pixels))
+        return new(pixels, total, squares - total*total/length(pixels), prefix)
     end
 end
 
@@ -184,13 +194,41 @@ end
     data = product = 0.0
     @inbounds for j in 1:h, i in 1:w
         z = residual[left + i, top + j]
+        if !isfinite(z)
+            return finish_masked_flash(residual, phase_kernel, left, top, (j-1)*w+i, data, product)
+        end
         data += z
         product += kernel[i, j] * z
     end
-    # A finite sum means every pixel was finite. Preserve the original sum
-    # order so equal-gain comparisons stay reproducible.
-    isfinite(data) || return fit_masked_flash(residual, kernel, left, top)
     return flash_score(data, product, phase_kernel.total, phase_kernel.variance, w*h)
+end
+
+# The first missing sample is at pixel first. Subtracting its weight from
+# a rounded total can change the score. Keep the exact prefix and accumulate
+# only the surviving suffix, in the same order as fit_masked_flash.
+function finish_masked_flash(residual, kernel, left, top, first, data, product)
+    w, h = size(kernel.pixels)
+    row, col = divrem(first-1, w)
+    model, model2 = kernel.prefix[first]
+    excluded = 1
+    @inbounds for j in row+1:h
+        start = j == row+1 ? col+2 : 1
+        for i in start:w
+            z = residual[left+i, top+j]
+            if !isfinite(z)
+                excluded += 1
+                continue
+            end
+            k = kernel.pixels[i,j]
+            model += k
+            model2 += k*k
+            data += z
+            product += k*z
+        end
+    end
+    n = w*h - excluded
+    n >= max(3, cld(w*h, 2)) || return 0.0, 0.0
+    return flash_score(data, product, model, model2 - model*model/n, n)
 end
 
 @inline function visible_kernel(residual, kernel, left, top)
@@ -278,31 +316,66 @@ function score_flash_trials(residual, fit::FlashFit{4}, cx, cy, step)
     left = anchor(cx, fit) - w ÷ 2 - 1
     top = anchor(cy, fit) - h ÷ 2 - 1
     offsets = map((dx, dy) -> dx + dy*width, plan.offset_x, plan.offset_y)
-    data, product = sum_flash_trials(residual, plan.weights, offsets, left, top, w, h)
-    return ntuple(Val(8)) do lane
-        if isfinite(data[lane].value)
-            flash_score(data[lane].value, product[lane].value, plan.total[lane], plan.variance[lane], w*h)
-        else
-            # The batched sum already found a masked pixel. Skip the unmasked rescan.
-            x, y = positions[lane]
-            kernel = fit.kernels[phase(x, fit), phase(y, fit)].pixels
-            fit_masked_flash(residual, kernel, left + plan.offset_x[lane], top + plan.offset_y[lane])
+    # Check one row at a time. Preserve the completed rows if any lane
+    # first encounters a missing pixel, then switch to five masked sums.
+    data = product = ntuple(_ -> VecElement(0.0), Val(8))
+    pixel = 0
+    @inbounds for j in 1:h
+        old_data, old_product = data, product
+        for i in 1:w
+            index = (top + j - 1)*width + left + i
+            pixel += 1
+            values = map(offset -> VecElement(@inbounds residual[index + offset]), offsets)
+            data = add_trials(data, values)
+            product = add_trials(product, trial_products(plan.weights[pixel], values))
         end
+        if any(v -> !isfinite(v.value), data)
+            return masked_trial_scores(residual, plan, offsets, left, top, w, h,
+                                       j, old_data, old_product)
+        end
+    end
+    return finish_clean_trials(data, product, plan, w*h)
+end
+
+@inline function finish_clean_trials(data, product, plan, area)
+    return ntuple(Val(8)) do lane
+        flash_score(data[lane].value, product[lane].value, plan.total[lane], plan.variance[lane], area)
     end
 end
 
-@inline function sum_flash_trials(residual, weights, offsets, left, top, w, h)
+# Each lane corresponds to a different trial center. A masked sample adds
+# zero to all five sums in its lane. Never multiply NaN by zero to mask it.
+function masked_trial_scores(residual, plan, offsets, left, top, w, h, row, data, product)
     width = size(residual, 1)
-    data = product = ntuple(_ -> VecElement(0.0), Val(8))
-    pixel = 0
-    @inbounds for j in 1:h, i in 1:w
+    prefix, prefix2 = plan.row_prefix[row]
+    model, squares = map(VecElement, prefix), map(VecElement, prefix2)
+    pixel = (row-1)*w
+    counts = ntuple(_ -> VecElement(Float64((row-1)*w)), Val(8))
+    weights = plan.weights
+    @inbounds for j in row:h, i in 1:w
         index = (top + j - 1)*width + left + i
         pixel += 1
         values = map(offset -> VecElement(@inbounds residual[index + offset]), offsets)
-        data = add_trials(data, values)
-        product = add_trials(product, trial_products(weights[pixel], values))
+        valid = map(z -> isfinite(z.value), values)
+        signal = map((ok,z) -> VecElement(ifelse(ok, z.value, 0.0)), valid, values)
+        k = map((ok,v) -> VecElement(ifelse(ok, v.value, 0.0)), valid, weights[pixel])
+        counts = add_trials(counts, map(ok -> VecElement(Float64(ok)), valid))
+        model = add_trials(model, k)
+        squares = add_trials(squares, trial_products(k, k))
+        data = add_trials(data, signal)
+        product = add_trials(product, trial_products(k, signal))
     end
-    return data, product
+    return finish_masked_trials(data, product, model, squares, counts, w*h)
+end
+
+@inline function finish_masked_trials(data, product, model, squares, counts, area)
+    return ntuple(Val(8)) do lane
+        n = Int(counts[lane].value)
+        n >= max(3, cld(area, 2)) || return (0.0, 0.0)
+        total = model[lane].value
+        variance = squares[lane].value - total*total/n
+        flash_score(data[lane].value, product[lane].value, total, variance, n)
+    end
 end
 
 function gradient_trial_position(residual, qx, qy, n)

@@ -251,3 +251,45 @@ a 4 ADU pair cutoff and no gradient warm start. With 60 px overlap on 1705
 rose from 5.17% to 5.40% and from 20.72% to 20.77%, respectively, relative
 to each spectrum’s taller peak. These changes do not establish better
 resolution or a more accurate electron count.
+
+### Faster scoring with the same mask
+
+The fixed fitter caches the running sums of the template weights and their
+squares. At the first masked pixel it can reuse the sums for all earlier
+pixels. The time saved depends on where that pixel occurs. Subtracting
+excluded weights from the full totals would change floating-point rounding.
+In a check of 2,704 single-pixel masks on the measured template, subtraction
+changed 390 fitted amplitudes by up to 8.53 × 10⁻¹⁴ ADU.
+
+With four subpixel subdivisions, the fitter evaluates eight trial centers
+together. If any trial encounters a mask, all eight resume at the start of
+that row. Each trial keeps its own valid-pixel count and sums of signal,
+weight, squared weight and signal times weight. Each sum follows the
+original pixel order. Detector edges still use scalar scoring.
+
+We compared the masked baseline at `e986f75` with this optimization on the
+same 60 frames per recording and with the occupancy benchmark settings.
+For each frame we alternated which version ran first over 12 warmed passes
+and took the median for each version. The table summarizes those 60 medians.
+Timing includes background estimation, parallel HGCM callbacks and pBASEX
+spectrum calculation. It excludes file reads, transfer and display.
+
+| Recording | Median before → after (ms) | P95 before → after (ms) | Frames over 10 ms before → after |
+| --- | ---: | ---: | ---: |
+| `1705_1ms_ele` | 1.056 → 1.007 | 3.691 → 3.344 | 0 → 0 |
+| `187p75_ele` | 10.198 → 9.495 | 15.154 → 14.097 | 31 → 26 |
+
+The optimized version was faster on 52 of 60 sparse frames and all 60
+dense frames. The dense median fell below 10 ms, but 26 sampled frames
+still exceeded the 100 Hz processing budget.
+
+We also replayed both complete recordings with each version. All positions,
+weights, methods, pixel counts and detection orders matched exactly, including
+the order within each live worker. Every bin of every live pBASEX spectrum
+matched bit for bit. The offline comparison checked the detections produced
+with the 4 ADU pair test settings described above.
+
+| Recording | Frames | Live detections per version | Offline detections per version |
+| --- | ---: | ---: | ---: |
+| `1705_1ms_ele` | 2,763 | 1,238,083 | 1,269,518 |
+| `187p75_ele` | 500 | 459,229 | 516,912 |
