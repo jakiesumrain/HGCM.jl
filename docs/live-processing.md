@@ -255,7 +255,7 @@ The 50 frames/s result measures the processing budget. Establishing the
 end-to-end drop rate at a 4 Hz plot refresh also requires timing the live
 transport and plotting path.
 
-### Paired scheduling benchmark
+### Paired scheduling benchmark before neighboring-group masking
 
 We repeated the two-recording comparison above with the same hardware,
 template, basis and fit settings. For each recording of N frames, the 60
@@ -283,7 +283,7 @@ Eight of the 300 individual dense-frame timings exceeded 10 ms, even
 before transport and plotting. Measure the full acquisition path before
 relying on 100 Hz operation.
 
-### Spatial refinement benchmark
+### Spatial refinement benchmark before neighboring-group masking
 
 We reran the same 60 frames per recording with the same fixed-profile
 settings, rotating three implementations across six warmed passes. The
@@ -407,3 +407,32 @@ with the 4 ADU pair test settings described above.
 | --- | ---: | ---: | ---: |
 | `1705_1ms_ele` | 2,763 | 1,238,083 | 1,269,518 |
 | `187p75_ele` | 500 | 459,229 | 516,912 |
+
+### Scheduling with neighboring-group masking
+
+Use this comparison for the current fixed fitter. The earlier scheduling
+benchmarks used a fitter that included pixels from nearby groups.
+We repeated the same 60 frames per recording with the mask and faster
+scoring enabled. We used four Julia threads, eight strips and the same
+40-pixel area threshold as the occupancy test. We rotated the schedules
+for eight passes and reversed the rotation for eight more.
+
+Each table entry gives the median or 95th percentile of 60 frame medians
+in milliseconds. Each frame median covers 16 runs.
+
+| Schedule | 1705 median | 1705 P95 | 187p75 median | 187p75 P95 | Dense frame medians over 10 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Static (default) | 0.96 | 3.01 | 9.71 | 14.41 | 26/60 |
+| Cooperative | 0.92 | 2.22 | 7.43 | 11.08 | 9/60 |
+| Spatial | 0.90 | 2.21 | 5.33 | 7.69 | 0/60 |
+
+With spatial scheduling, 34 of 960 individual dense trials exceeded 10 ms.
+The slowest took 50.78 ms. The measurements exclude camera transfer,
+file reads and display. Check the complete system before relying on 100 Hz.
+
+All five schedules matched the masked reference on the 120 sampled frames.
+We also compared the spatial schedule with the reference on both full
+recordings. Every detection field, each worker's order and all 3,263 live
+spectra matched exactly. The offline 4 ADU pair test also gave identical
+detections. The counts appear in the table above. Spatial refinement ran
+on 447 of 500 dense frames and none of the 2,763 sparse frames.
