@@ -15,7 +15,8 @@ may already contain earlier detections from that frame.
 ## Consume detections as they are finalized
 
 Use `foreach_detection!` to pass each detection directly to a consumer
-without collecting a frame-wide vector.
+without collecting a frame-wide vector. This example uses the frame,
+workspace, and settings from the [quick start](../README.md#quick-start).
 
 ```julia
 spot_count = Ref(0)
@@ -184,8 +185,9 @@ baseline. Test changes on recorded frames before acquisition.
 | [Experimental adaptive profile](experimental-centroiding.md#experimental-adaptive-width-fit) | Yes | Yes | Yes |
 | Experimental central recovery with either fitter | Yes | No | No |
 
-For adaptive widths, pass the adaptive `settings` from the README to the
-same callback or private tallies. Check the pair-test setting explicitly.
+For adaptive widths, use the settings in the
+[adaptive-width example](experimental-centroiding.md#experimental-adaptive-width-fit)
+with the same callback or private tallies. Check the pair-test setting explicitly.
 The adaptive constructor enables it by default. Measure latency on crowded
 frames and check whether nearby flashes are lost.
 
