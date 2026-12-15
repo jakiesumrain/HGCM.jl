@@ -16,6 +16,16 @@ and test each option separately on the same frames.
 See [how to validate these options](docs/parameter-selection.md#evaluate-the-experimental-options)
 and [which modes support live processing](docs/live-processing.md#experimental-options-during-acquisition).
 
+## Interactive undergraduate guide
+
+Download the [HTML guide](docs/undergraduate-guide.html) and open it in a
+browser. If you have a local checkout, open `docs/undergraduate-guide.html`
+directly. The figures work offline without Julia.
+
+Start by moving two simulated flashes closer together. Compare the centers
+that five HGCM configurations return. Then explore the measured Xe 4d
+spectrum and see how the overlap threshold affects the result.
+
 ## Start
 
 Use Julia 1.10 or newer. From the repository root, start Julia with this project.
@@ -241,6 +251,13 @@ Supply a `FlashFit` for the default profile fitter. Build an odd-sized
 `profile[x, y]` matrix from aligned, background-corrected
 isolated flashes. Center the profile on its middle pixel and include the
 flash tails. Use the same detector settings as in the frames to be processed.
+
+**Neighboring-group masking is on by default.** All profile fitters
+automatically exclude above-threshold pixels from other connected groups
+in the fitting window, with or without the pair test. Pixels at or below
+the threshold remain available unless saturated. Faint tails can still
+bias a fit. See the
+[paired replay and latency measurements](docs/live-processing.md#neighboring-group-masking).
 
 ### Process recorded frames
 
