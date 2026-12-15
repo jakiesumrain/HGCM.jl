@@ -38,7 +38,7 @@ function plan_profiles!(plan, parents, components, threshold, balanced)
 end
 
 function fit_jobs!(plan, worker, scratch, image, fit, cut, background, components,
-                   balanced, helpers)
+                   balanced, helpers, spatial)
     assigned = plan.assignments[worker]
     next = 1
     while true
@@ -55,7 +55,7 @@ function fit_jobs!(plan, worker, scratch, image, fit, cut, background, component
         trace_component!(scratch, image, components[i].first_pixel, cut, background)
         hits = empty!(plan.results[plan.slot[i]])
         fit_component!(hits, scratch.flash_fit_workspace, image, scratch.queue, fit,
-                       background; seed_workers=helpers)
+                       background; seed_workers=helpers, spatial)
     end
 end
 
@@ -64,12 +64,13 @@ function scheduled_profiles!(emitters, workspace, image, settings, cut, backgrou
     plan = workspace.schedule
     balanced = workspace.scheduling === :balanced
     plan_profiles!(plan, parents, components, settings.overlap_area, balanced)
-    helpers = workspace.scheduling === :cooperative ?
+    spatial = workspace.scheduling === :spatial
+    helpers = spatial || workspace.scheduling === :cooperative ?
         min(length(emitters), Threads.nthreads()) : 1
     if !isempty(plan.jobs)
         Threads.@threads :dynamic for w in 1:min(workers, length(plan.jobs))
             fit_jobs!(plan, w, workspace.workers[w], image, settings.flash_fit::FlashFit,
-                      cut, background, components, balanced, helpers)
+                      cut, background, components, balanced, helpers, spatial)
         end
     end
 

@@ -117,8 +117,9 @@ parallel = ParallelWorkspace(; workers, tiles=8, scheduling=:cooperative)
 | `:balanced` | Assign each overlap group, largest first, to the worker with the lowest assigned pixel count. |
 | `:dynamic` | Free workers claim the next largest unprocessed group from a shared queue. |
 | `:cooperative` | Use the dynamic queue and share read-only peak searches and initial scores within large groups. |
+| `:spatial` | Add parallel position refinement and refitting for spatially independent flashes. |
 
-The three opt-in schedules buffer fitted hits until all groups finish.
+The four opt-in schedules buffer fitted hits until all groups finish.
 HGCM then emits the original label ranges to their original callbacks.
 This uses extra memory and delays the first callback, while keeping each
 worker's detection order and spectrum accumulation order unchanged.
@@ -128,9 +129,29 @@ processing path.
 Cooperative scans use at least 4,096 group pixels per chunk and at most
 the smaller of the worker and Julia thread counts. A group needs at least
 8,192 pixels for two chunks. Each task reads the same residual and stores
-its own scores. HGCM joins the tasks before sorting candidates. Position
-refinement, subtraction, refitting and pair tests remain serial within
-each group because they depend on previous updates.
+its own scores. HGCM joins the tasks before sorting candidates. With
+`:cooperative`, refinement and subtraction still run serially within a group.
+
+#### Spatial refinement
+
+Use `ParallelWorkspace(; workers, tiles=8, scheduling=:spatial)` to share
+the next stage too. A pass needs at least two scan chunks and 32 seed or
+refit jobs. Smaller passes keep the serial refinement loop. The optional
+one-versus-two test remains serial within each group in every mode.
+
+Before each pass, HGCM marks the 4 × 4 pixel tiles that each job might
+access. This includes the padded template, the search for nearby centers,
+and possible shifts of one pixel during refinement plus one more for a
+gradient start. These tiles track dependencies separately from the strips
+used for labeling. Two jobs that share a tile run in the original order,
+even if they only read that tile. For example, if A must precede B and B
+must precede C, C still waits for B even when A and C are far apart.
+
+Workers take ready jobs from a queue. Each seed has its own result slot.
+After the tasks finish, HGCM removes rejected seeds in the original order
+and updates the center indices. The next refit pass uses a fresh dependency
+graph because centers can move. The extra bookkeeping can cost more than
+it saves when nearly every fit has to wait for its neighbors.
 
 ## Experimental options during acquisition
 
@@ -261,6 +282,38 @@ between runs. The highest cooperative per-frame median was 10.29 ms.
 Eight of the 300 individual dense-frame timings exceeded 10 ms, even
 before transport and plotting. Measure the full acquisition path before
 relying on 100 Hz operation.
+
+### Spatial refinement benchmark
+
+We reran the same 60 frames per recording with the same fixed-profile
+settings, rotating three implementations across six warmed passes. The
+table gives the median and 95th percentile of the per-frame medians in ms.
+
+| Implementation | 1705 median | 1705 P95 | 187p75 median | 187p75 P95 |
+| --- | ---: | ---: | ---: | ---: |
+| Original HGCM `743903e` | 0.85 | 2.32 | 8.22 | 12.16 |
+| Cooperative `b78d8f2` | 0.83 | 1.74 | 5.70 | 8.50 |
+| Spatial | 0.83 | 1.71 | 4.23 | 6.27 |
+
+Spatial refinement ran on 55 of the 60 dense frames and none of the
+sparse frames. Compared with cooperative scheduling, the dense median
+fell by 26%. The longest individual spatial timing was 8.10 ms across
+360 dense trials. These times exclude transport, plotting and disk reads,
+so they cannot establish an end-to-end 100 Hz acquisition rate.
+
+For a separate correctness check, we processed both complete recordings
+with all three implementations. Each worker received exactly the same
+detections in the same order, including coordinates, weight, method and
+area. All per-frame pBASEX intensity arrays matched exactly.
+
+| Recording | Frames | Frames using spatial refinement | Detections |
+| --- | ---: | ---: | ---: |
+| `1705_1ms_ele` | 2,763 | 0 | 1,235,113 |
+| `187p75_ele` | 500 | 447 | 457,553 |
+
+These counts use the shared benchmark calibration, 40-pixel overlap
+threshold and disabled pair test. Counts from dataset-specific settings
+can differ.
 
 ## Measure latency across frame transitions
 

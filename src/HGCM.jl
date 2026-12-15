@@ -110,7 +110,8 @@ controls the number of groups of connected components finalized in parallel.
 For fixed profile fits, `:static` keeps contiguous label ranges, `:balanced`
 assigns large groups first by pixel count, and `:dynamic` lets workers claim
 the next largest group. `:cooperative` also shares large seed scans.
-The three experimental modes buffer overlap results to preserve callback order.
+`:spatial` additionally refines independent flashes concurrently.
+The experimental modes buffer overlap results to preserve callback order.
 """
 struct ParallelWorkspace
     labels::LabelWorkspace
@@ -123,7 +124,7 @@ function ParallelWorkspace(; workers::Integer=Threads.nthreads(), tiles::Integer
                            scheduling::Symbol=:static)
     workers > 0 || throw(ArgumentError("workers must be positive"))
     tiles > 0 || throw(ArgumentError("tiles must be positive"))
-    scheduling in (:static, :balanced, :dynamic, :cooperative) ||
+    scheduling in (:static, :balanced, :dynamic, :cooperative, :spatial) ||
         throw(ArgumentError("unknown parallel scheduling mode: $scheduling"))
     return ParallelWorkspace(LabelWorkspace(Int(tiles)),
                              [Workspace(; labeling=:stock) for _ in 1:Int(workers)],
