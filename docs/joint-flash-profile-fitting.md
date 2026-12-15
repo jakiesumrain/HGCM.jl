@@ -443,6 +443,19 @@ candidate sees this change even when the two templates overlap.
 Both solvers use the same visibility checks, stopping tolerance and limit
 of 32 sweeps per solve.
 
+The optimized solver can read two consecutive templates together when
+their windows share no pixels. This shortcut applies to matching windows
+with 13 visible columns, the usual width for a padded 11-pixel profile.
+Each dot product uses the original pixel order and its own mask. Other
+window sizes and overlapping windows use one dot product at a time.
+
+Even two distant flashes share the same background. Suppose the first
+amplitude changes by $\Delta a_i$. The second dot product is still valid,
+but the residual sum changes by $-\Delta a_i S_i$. HGCM updates that sum
+before it calculates the second amplitude. This keeps the same sequence
+of decisions as the reference solver. Reading windows together does
+not enable the one-versus-two flash test.
+
 HGCM rebuilds the cache for each new amplitude solve, including after
 position changes, pruning or accepted pair splits. Each workspace allocates
 its own buffer on first use and reuses the storage. Small groups that

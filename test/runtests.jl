@@ -125,7 +125,7 @@ end
             total, n = HGCM.joint_residual_stats(residual)
             for x in (1, 9, 13, 24), y in (1, 11, 20), dx in 0:grid-1
                 peak = HGCM.FittedFlash(x*grid + dx, y*grid, 17.25)
-                window = HGCM.joint_window(residual, fit, peak, n)
+                window = HGCM.joint_window(residual, fit, peak, n, 1)
                 expected = HGCM.joint_score(residual, fit, peak.qx, peak.qy, total, n, peak.amplitude)
                 @test HGCM.cached_joint_score(residual, fit, window, total, n, peak.amplitude) === expected
                 a, b = copy(residual), copy(residual)
@@ -147,6 +147,37 @@ end
             end
             @test isequal(detect(:optimized), detect(:reference))
         end
+    end
+end
+
+@testset "Joint products preserve ordered amplitude and background updates" begin
+    profile = [exp(-(x^2+y^2)/5) for x in -5:5, y in -3:3]
+    fit = FlashFit(profile; min_amplitude=4, joint_solver=:optimized)
+    cache = HGCM.JointWindow[]
+    for distance in (12, 13, 19), masked in (0, 1, 2, 3)
+        # At 12 pixels the windows share a column. At 13 they just clear.
+        x2 = 8 + distance
+        residual = [5 + 80exp(-((x-8)^2+(y-7)^2)/5) +
+                        70exp(-((x-x2)^2+(y-7)^2)/5) + sin(x+y)
+                    for x in 1:40, y in 1:16]
+        isodd(masked) && (residual[9, 6] = NaN)
+        masked >= 2 && (residual[x2-1, 8] = NaN)
+        total, n = HGCM.joint_residual_stats(residual)
+        # Candidate 2 has been pruned. Candidate 4 overlaps candidate 3.
+        peaks = [HGCM.FittedFlash(4x+1, 28, 0.0) for x in (8, 15, x2, x2+3)]
+        owners = zeros(Int, size(residual))
+        owners[8, 7], owners[x2, 7], owners[x2+3, 7] = 1, 3, 4
+        reference = copy(peaks)
+        expected = copy(residual)
+        old = HGCM.fit_joint_amplitudes!(expected, owners, reference, fit, total, n, nothing)
+        new = HGCM.fit_joint_amplitudes!(residual, owners, peaks, fit, total, n, cache)
+        @test HGCM.joint_pair_allowed(cache[1], cache[2]) == (distance >= 13)
+        @test !HGCM.joint_pair_allowed(cache[2], cache[3])
+        @test [w.index for w in cache[1:3]] == [1, 3, 4]
+        @test reference[1].amplitude > 0 && reference[3].amplitude > 0
+        @test old === new
+        @test isequal(peaks, reference)
+        @test isequal(residual, expected)
     end
 end
 

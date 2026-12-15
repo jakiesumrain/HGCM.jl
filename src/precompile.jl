@@ -29,5 +29,12 @@ using PrecompileTools: @setup_workload, @compile_workload
         offset = clipped_background!(parallel, frame)
         foreach_detection_parallel!([identity, identity], parallel, frame, settings;
                                     background=offset)
+
+        # Compile joint fitting on a concrete calibration before callbacks
+        # encounter it through the abstract Settings field.
+        joint_fit = FlashFit(profile; min_amplitude=60.0, joint_solver=:optimized)
+        joint = Settings(; threshold=28, overlap_area=40, overlap_method=:joint_profile,
+                         flash_fit=joint_fit)
+        centroid!(hits, workspace, frame, joint; background)
     end
 end

@@ -71,16 +71,8 @@ function seed_joint_flashes!(owners, peaks, members, fit, scratch,
     return nothing
 end
 
-function fit_joint_amplitudes!(residual, owners, peaks, fit, total, n, cache)
+function fit_joint_amplitudes!(residual, owners, peaks, fit, total, n, cache::Nothing)
     isempty(peaks) && return total
-    # Positions and the finite-pixel mask stay fixed throughout this solve.
-    if cache !== nothing
-        resize!(cache, length(peaks))
-        for (i, peak) in enumerate(peaks)
-            owners[anchor(peak.qx, fit), anchor(peak.qy, fit)] == i || continue
-            cache[i] = joint_window(residual, fit, peak, n)
-        end
-    end
     # Coordinate descent for nonnegative least squares on one fixed set of
     # pixels. Revisit neighbors because their templates can share pixels.
     tolerance = 0.001 * fit.min_amplitude
@@ -89,18 +81,10 @@ function fit_joint_amplitudes!(residual, owners, peaks, fit, total, n, cache)
         for (i, peak) in enumerate(peaks)
             x, y = anchor(peak.qx, fit), anchor(peak.qy, fit)
             owners[x, y] == i || continue
-            a, _, sumk = if cache === nothing
-                joint_score(residual, fit, peak.qx, peak.qy, total, n, peak.amplitude)
-            else
-                cached_joint_score(residual, fit, cache[i], total, n, peak.amplitude)
-            end
+            a, _, sumk = joint_score(residual, fit, peak.qx, peak.qy, total, n, peak.amplitude)
             delta = a - peak.amplitude
             if !iszero(delta)
-                if cache === nothing
-                    update_residual!(residual, fit, FittedFlash(peak.qx, peak.qy, delta), -1)
-                else
-                    update_joint_residual!(residual, fit, cache[i], delta)
-                end
+                update_residual!(residual, fit, FittedFlash(peak.qx, peak.qy, delta), -1)
                 peaks[i] = FittedFlash(peak.qx, peak.qy, a)
                 total -= delta*sumk
                 largest_change = max(largest_change, abs(delta))
