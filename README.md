@@ -6,7 +6,16 @@ the [hybrid gradient–center-of-mass method of DeWitt et al.](https://doi.org/1
 
 ## Quick start
 
-Use Julia 1.10 or newer. From the repository root, start `julia --project=.`.
+Use Julia 1.12 or newer. From the repository root, install dependencies
+and build the startup cache once, then start Julia.
+
+```shell
+julia --project=. -e "using Pkg; Pkg.instantiate(); Pkg.precompile()"
+julia --project=.
+```
+
+If this checkout has a manifest from an earlier HGCM release, run
+`julia --project=. -e "using Pkg; Pkg.resolve()"` before setup.
 
 ```julia
 using HGCM

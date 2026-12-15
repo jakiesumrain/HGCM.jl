@@ -560,4 +560,6 @@ function finalize_components!(detections, workspace, image, settings, cut, backg
     return nothing
 end
 
+include("precompile.jl")
+
 end
