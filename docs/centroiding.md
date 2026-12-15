@@ -1,0 +1,193 @@
+# Centroid detector frames
+
+See the [README](../README.md#quick-start) for a minimal example.
+
+## Frame and detection format
+
+Pass one 2D frame matrix indexed as `frame[x, y]`. Each call replaces the
+contents of `hits` with that frame’s detections and returns the same vector.
+When you finish reading the detections, reuse `workspace` and `hits` for the
+next frame.
+
+Each detection has one-based subpixel `x` and `y` positions. Its `method` is
+`:moment`, `:gradient`, or `:profile`. The center of `frame[1, 1]` is
+`(1.0, 1.0)`. `weight` is the peak signal, the sum of merged peak signals,
+or the fitted peak amplitude. `area` counts above-threshold pixels in the
+connected group. When a group yields several detections, each detection
+carries the full group area.
+
+## Background correction
+
+Use `clipped_background!(workspace, frame)` to estimate a scalar background for
+a `UInt16` frame and pass it as `background` to either centroiding function.
+With multiple Julia threads, `Workspace(labeling=:tiled)` and `ParallelWorkspace`
+can count pixels in parallel on large strided frames. HGCM sums the private
+histograms before clipping, so the estimate is identical to the serial result.
+
+For a fixed dark image, pass the same one-based `dark[x, y]` matrix on each call
+to `centroid!`, `foreach_detection!` or `foreach_detection_parallel!`.
+
+```julia
+centroid!(hits, workspace, frame, settings; background=dark)
+```
+
+Use finite values in the same units and pixel order as the raw frame.
+HGCM subtracts each dark pixel in Float64 as it reads the frame, preserving
+negative residuals without allocating a corrected frame. Thresholds, weights,
+gradients and profile fits use corrected values. The saturation limit applies
+to the original camera values. Keep both matrices unchanged during the call.
+
+## Centroiding options
+
+| `Settings` keyword | Meaning |
+| --- | --- |
+| `threshold` (required) | A pixel joins a spot when its intensity is strictly above background plus this value. |
+| `min_area` (default 3 pixels) | Minimum number of above-threshold pixels in a spot. Pixels connect along an edge or a corner. |
+| `overlap_area` (required) | Minimum spot area for overlap handling. Smaller retained spots yield one intensity-weighted center. Must be at least the minimum area. |
+| `overlap_method` (default `:profile`) | Chooses how HGCM handles overlap groups. Select `:gradient` for gradient splitting, `:joint_profile` for a shared fit seeded by the full gradient scan, or `:adaptive_profile` for experimental width fitting. |
+| `merge_radius` (default 1.5 pixels) | Merge gradient candidates within a spot in `:gradient` and `:joint_profile`. A radius of zero disables merging. |
+| `flash_fit` | Supply a prepared `FlashFit` for `:profile` or `:joint_profile`, or an `AdaptiveFlashFit` for `:adaptive_profile`, whenever `overlap_area` is at most the number of pixels in the frame. |
+
+Set `overlap_area=length(frame) + 1` for intensity-weighted centroids only.
+To reproduce an earlier gradient run, add `overlap_method=:gradient` to its
+settings. In gradient mode, HGCM uses a spatial grid to find nearby candidates
+when needed. A group with no usable gradient peak yields one intensity-weighted
+center.
+
+See the [parameter selection guide](parameter-selection.md) for a worked
+example with experimental spectra.
+
+## Connected-component labeling
+
+Choose the labeling backend with `Workspace(labeling=...)`.
+
+| Backend | How it finds connected groups |
+| --- | --- |
+| `:runs` (default) | Scans rows and joins adjacent runs of above-threshold pixels. |
+| `:tiled` | Labels horizontal strips on Julia threads and joins groups across strip boundaries. |
+| `:stock` | Uses the original pixel-by-pixel flood fill. |
+
+In tiled mode, `Workspace(labeling=:tiled, tiles=N)` limits the strips per
+frame. The limit defaults to the Julia compute thread count. Start Julia with
+`--threads=N` to supply multiple compute threads. The tiled backend uses a
+serial scan for non-strided matrices.
+
+## Fit overlapping flash profiles
+
+Supply a `FlashFit` for the default profile fitter. Build an odd-sized
+`profile[x, y]` matrix from aligned, background-corrected
+isolated flashes. Center the profile on its middle pixel and include the
+flash tails. Use the same detector settings as in the frames to be processed.
+
+**Neighboring-group masking is on by default.** All profile fitters
+automatically exclude above-threshold pixels from other connected groups
+in the fitting window, with or without the pair test. Pixels at or below
+the threshold remain available unless saturated. Faint tails can still
+bias a fit. See the
+[paired replay and latency measurements](live-processing.md#neighboring-group-masking).
+
+### Process recorded frames
+
+Pass an iterable of recorded `UInt16` matrices indexed as `frame[x, y]` and
+the calibrated `profile`. For a recording already loaded as an array indexed
+by `[x, y, shot]`, use `eachslice(recording; dims=3)` as the frame iterable.
+This example uses HGCM directly and returns one detection vector per shot.
+
+```julia
+using HGCM
+
+function centroid_recording(frames, profile;
+                            gradient_warm_start=false, early_seed_cutoff=true)
+    flash_fit = FlashFit(profile; min_amplitude=50.0, min_separation=2.0,
+                         gradient_warm_start, early_seed_cutoff)
+    settings = Settings(; threshold=28, min_area=2, overlap_area=200, flash_fit)
+    workspace = Workspace()
+    hits = Detection[]
+    detections_by_frame = Vector{Detection}[]
+
+    for frame in frames
+        background = clipped_background!(workspace, frame)
+        centroid!(hits, workspace, frame, settings; background)
+        push!(detections_by_frame, copy(hits))
+    end
+    return detections_by_frame
+end
+
+detections = centroid_recording(frames, profile;
+                               gradient_warm_start=true, early_seed_cutoff=true)
+```
+
+The example reuses the fitted profile, workspace, and detection buffer across
+frames. Each call to `centroid!` replaces the contents of `hits`, so the loop
+copies the detections it keeps. To write detections as you go, consume `hits`
+inside the loop before the next call. Use threshold and fit settings from your
+detector calibration.
+
+### Configure the residual-peak search
+
+These options apply to the `:profile` initial fit.
+
+- `gradient_warm_start=true` tests an additional starting position for each
+  eligible unmasked seed. HGCM estimates the position from
+  the gradient of the current residual and rounds it to the subpixel grid.
+  The profile fitter starts there if the proposal improves the fit and meets
+  the minimum-separation rule. The default is `false`.
+- `early_seed_cutoff=true` applies `min_amplitude` at the initial integer
+  position of each unmasked seed and again after refinement. This is the
+  default. Set `early_seed_cutoff=false` to apply the amplitude cutoff only
+  after refinement. Seeds from saturated regions always use the final cutoff.
+
+`min_amplitude` is the minimum fitted peak signal in the frame's intensity
+units. Calibrate it with known overlaps and backgrounds using the seed options
+you plan to run.
+
+For each eligible group, HGCM fits shifted
+copies of the profile to residual peaks and refits their positions and
+amplitudes together through repeated updates. It estimates a local constant
+background in each fit window. `subpixels=4` gives the default quarter-pixel
+grid. Use `subpixels=8` for eighth-pixel steps. Check the fit on known overlaps
+when you change the grid.
+
+Groups smaller than `overlap_area` use intensity moments. A fitted group
+can yield zero or more detections. Use `FlashFit(...; saturation=level)`
+to mask pixels at or above a known saturation value in the supplied frame.
+The fit can use the visible wings of a clipped flash. Near a detector edge,
+the fit uses only pixels inside the image. Match the profile and fit options
+to the detector before using fitted counts in a quantitative spectrum.
+
+See [estimate a calibration from measured frames](flash-fit-calibration.md)
+to build the profile and choose the fit cutoffs. See [joint flash-profile
+fitting](joint-flash-profile-fitting.md) for the fit equations and search
+procedure.
+
+### Choose the initial fit and optional pair test
+
+The `overlap_method` keyword in `Settings` chooses how to find and fit the
+initial candidates in each eligible group. The `split_min_rms_gain` keyword
+in `FlashFit` independently controls whether to test a fitted spot for a
+hidden second flash.
+
+| Initial fit | Split cutoff | What runs |
+| --- | --- | --- |
+| `:profile` | `Inf` | Fit and subtract residual peaks in successive passes. This is the default. |
+| `:profile` | Finite, such as `4.0` | Fit residual peaks, then test one profile against two at each fitted spot. |
+| `:joint_profile` | `Inf` | Seed from the full gradient scan and fit the candidates on the same pixels with a shared background. |
+| `:joint_profile` | Finite, such as `4.0` | Fit from gradient seeds, test for hidden pairs, then refit the group amplitudes if a split is accepted. |
+
+The following example adds the pair test to the default residual-peak fitter.
+
+```julia
+flash_fit = FlashFit(profile; min_amplitude=60.0, min_separation=2.0,
+                     early_seed_cutoff=true, split_min_rms_gain=4.0)
+settings = Settings(; threshold=28, min_area=2, overlap_area=200,
+                     overlap_method=:profile, flash_fit)
+```
+
+Use a finite cutoff in the frame's intensity units to enable the pair test.
+The cutoff applies to the square root of the decrease in squared error per
+visible pixel. Both fitted flashes must also pass `min_amplitude` and meet
+`min_separation`. Calibrate all three cutoffs on known overlaps before using
+the results for quantitative spectra.
+[Fitting procedure and split score](joint-flash-profile-fitting.md#test-one-flash-versus-two).
+
+For per-detection callbacks and threaded processing, see [live processing](live-processing.md).

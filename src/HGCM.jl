@@ -102,7 +102,7 @@ end
 include("scheduling.jl")
 
 """
-    ParallelWorkspace(; workers=Threads.nthreads(), tiles=Threads.nthreads(), scheduling=:static)
+    ParallelWorkspace(; workers=Threads.nthreads(), tiles=Threads.nthreads(), scheduling=:spatial)
 
 Reusable scratch for one frame processed by `foreach_detection_parallel!`.
 Use one callback per worker. `tiles` controls strip labeling and `workers`
@@ -110,8 +110,8 @@ controls the number of groups of connected components finalized in parallel.
 For fixed profile fits, `:static` keeps contiguous label ranges, `:balanced`
 assigns large groups first by pixel count, and `:dynamic` lets workers claim
 the next largest group. `:cooperative` also shares large seed scans.
-`:spatial` additionally refines independent flashes concurrently.
-The experimental modes buffer overlap results to preserve callback order.
+The default `:spatial` also refines independent flashes concurrently.
+All schedules except `:static` buffer overlap results to preserve callback order.
 """
 struct ParallelWorkspace
     labels::LabelWorkspace
@@ -121,7 +121,7 @@ struct ParallelWorkspace
 end
 
 function ParallelWorkspace(; workers::Integer=Threads.nthreads(), tiles::Integer=Threads.nthreads(),
-                           scheduling::Symbol=:static)
+                           scheduling::Symbol=:spatial)
     workers > 0 || throw(ArgumentError("workers must be positive"))
     tiles > 0 || throw(ArgumentError("tiles must be positive"))
     scheduling in (:static, :balanced, :dynamic, :cooperative, :spatial) ||

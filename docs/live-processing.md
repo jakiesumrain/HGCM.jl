@@ -12,6 +12,24 @@ calls run in serial detection order. Keep the frame and workspace unchanged
 inside the callback. If the callback throws, the call stops and the consumer
 may already contain earlier detections from that frame.
 
+## Consume detections as they are finalized
+
+Use `foreach_detection!` to pass each detection directly to a consumer
+without collecting a frame-wide vector. This example uses the frame,
+workspace, and settings from the [quick start](../README.md#quick-start).
+
+```julia
+spot_count = Ref(0)
+foreach_detection!(workspace, frame, settings) do hit
+    spot_count[] += 1
+end
+spot_count[]  # 1
+```
+
+The callback runs synchronously and serially, in the same order as
+`centroid!`, including with `labeling=:tiled`. A frame with no detections
+makes no callback calls. `foreach_detection!` returns `nothing`.
+
 ## Accumulate a pBASEX spectrum per frame
 
 Use a PBASEX revision with `CentroidSpectrumAccumulator`.
@@ -45,7 +63,7 @@ To start the fit from a full gradient scan, set `overlap_method=:joint_profile`
 in `Settings`. These options can be enabled independently. The callback and
 accumulator calls are the same for either initial fit and pair-test setting.
 Include the selected fitting mode in live latency measurements.
-[Profile-fitting options](../README.md#choose-the-initial-fit-and-optional-pair-test)
+[Profile-fitting options](centroiding.md#choose-the-initial-fit-and-optional-pair-test)
 
 Run the following for every frame using the same geometry and your chosen
 HGCM `settings`. For fixed correction, load a dark image once before acquisition
@@ -104,25 +122,27 @@ can differ by floating-point roundoff because PBASEX adds the partial sums.
 
 ### Schedule fixed profile fits
 
-For `overlap_method=:profile`, choose a schedule once when creating the
-parallel workspace. Keep the same settings, callbacks and pBASEX tallies.
+For `overlap_method=:profile`, the parallel workspace uses `:spatial` by
+default. You can change the schedule when you create the workspace.
+Keep the same settings, callbacks and pBASEX tallies.
 
 ```julia
-parallel = ParallelWorkspace(; workers, tiles=8, scheduling=:cooperative)
+parallel = ParallelWorkspace(; workers, tiles=8)
 ```
 
 | Schedule | How work is assigned |
 | --- | --- |
-| `:static` (default) | Each worker processes a contiguous range of labels and emits hits directly. |
+| `:static` | Each worker processes a contiguous range of labels and emits hits directly. |
 | `:balanced` | Assign each overlap group, largest first, to the worker with the lowest assigned pixel count. |
 | `:dynamic` | Free workers claim the next largest unprocessed group from a shared queue. |
 | `:cooperative` | Use the dynamic queue and share read-only peak searches and initial scores within large groups. |
-| `:spatial` | Add parallel position refinement and refitting for spatially independent flashes. |
+| `:spatial` (default) | Add parallel position refinement and refitting for spatially independent flashes. |
 
-The four opt-in schedules buffer fitted hits until all groups finish.
+All schedules except `:static` buffer fitted hits until all overlap groups finish.
 HGCM then emits the original label ranges to their original callbacks.
 This uses extra memory and delays the first callback, while keeping each
 worker's detection order and spectrum accumulation order unchanged.
+Set `scheduling=:static` for direct callbacks without this buffer.
 One worker, non-strided frames and other overlap methods retain the original
 processing path.
 
@@ -134,8 +154,8 @@ its own scores. HGCM joins the tasks before sorting candidates. With
 
 #### Spatial refinement
 
-Use `ParallelWorkspace(; workers, tiles=8, scheduling=:spatial)` to share
-the next stage too. A pass needs at least two scan chunks and 32 seed or
+The default `:spatial` schedule also shares refinement across workers.
+A pass needs at least two scan chunks and 32 seed or
 refit jobs. Smaller passes keep the serial refinement loop. The optional
 one-versus-two test remains serial within each group in every mode.
 
@@ -162,11 +182,12 @@ baseline. Test changes on recorded frames before acquisition.
 | Configuration | `centroid!` | `foreach_detection!` | `foreach_detection_parallel!` |
 | --- | --- | --- | --- |
 | Fixed profile | Yes | Yes | Yes |
-| [Experimental adaptive profile](../README.md#experimental-adaptive-width-fit) | Yes | Yes | Yes |
+| [Experimental adaptive profile](experimental-centroiding.md#experimental-adaptive-width-fit) | Yes | Yes | Yes |
 | Experimental central recovery with either fitter | Yes | No | No |
 
-For adaptive widths, pass the adaptive `settings` from the README to the
-same callback or private tallies. Check the pair-test setting explicitly.
+For adaptive widths, use the settings in the
+[adaptive-width example](experimental-centroiding.md#experimental-adaptive-width-fit)
+with the same callback or private tallies. Check the pair-test setting explicitly.
 The adaptive constructor enables it by default. Measure latency on crowded
 frames and check whether nearby flashes are lost.
 
@@ -187,7 +208,7 @@ result = fit(hits)
 For a fixed dark map, use `background=dark` instead of estimating a scalar.
 Only send the final merged list to pBASEX. Counting the first pass as well
 would duplicate detections. Validate the
-[central signal](../README.md#check-for-missing-or-displaced-flashes)
+[central signal](experimental-centroiding.md#check-for-missing-or-displaced-flashes)
 before using these spectra for quantitative yields.
 
 ### Example latency on recorded frames
@@ -238,9 +259,9 @@ and central recovery were disabled.
 
 The dense `187p75_ele` recording took 9.4 times as long at the median. Its
 largest connected group was about 188 times larger on a typical frame.
-HGCM gives independent groups to different workers. A single connected
-group stays with one worker so that overlapping flashes can share the fit
-residual. Median detection and per-hit tallying rose from 0.54 to 8.02 ms.
+This benchmark used static scheduling. Each worker processed whole
+connected groups, so one worker had to fit the largest group alone.
+Median detection and per-hit tallying rose from 0.54 to 8.02 ms.
 The final pBASEX spectrum reduction took about 0.1 ms for either recording.
 
 With the measured `1705_1ms_ele` template, a 60-pixel overlap area, a 4 ADU
@@ -422,9 +443,9 @@ in milliseconds. Each frame median covers 16 runs.
 
 | Schedule | 1705 median | 1705 P95 | 187p75 median | 187p75 P95 | Dense frame medians over 10 ms |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Static (default) | 0.96 | 3.01 | 9.71 | 14.41 | 26/60 |
+| Static | 0.96 | 3.01 | 9.71 | 14.41 | 26/60 |
 | Cooperative | 0.92 | 2.22 | 7.43 | 11.08 | 9/60 |
-| Spatial | 0.90 | 2.21 | 5.33 | 7.69 | 0/60 |
+| Spatial (default) | 0.90 | 2.21 | 5.33 | 7.69 | 0/60 |
 
 With spatial scheduling, 34 of 960 individual dense trials exceeded 10 ms.
 The slowest took 50.78 ms. The measurements exclude camera transfer,

@@ -18,7 +18,8 @@ spot sizes. Keep the same frames and preprocessing when comparing settings.
    `Detection.area` and inspect unusually large groups on the corrected frame.
    To compare area with integrated intensity, sum the corrected pixel values
    over each group in your analysis. `Detection.weight` records the peak signal
-   or the sum of merged peak signals.
+   or the sum of merged peak signals. Profile fits report fitted peak
+   amplitude.
 
 ## Evaluate the experimental options
 
@@ -29,12 +30,12 @@ threshold, area cuts and measured template for each comparison.
 1. **Start with the fixed profile.** Save the settings, including whether
    the fixed pair test is enabled. Record detections per frame and per radius.
 2. **Test width variation.** If isolated broad flashes produce extra hits,
-   try [adaptive widths](../README.md#experimental-adaptive-width-fit) with
+   try [adaptive widths](experimental-centroiding.md#experimental-adaptive-width-fit) with
    `split_gain=Inf`. Repeat with a finite gain on known pairs and triples.
    Include background-only frames to check for false hits on curved backgrounds.
    Check the entire detector because every eligible group can change.
 3. **Test the central background separately.** Keep the fitter fixed and
-   compare [central recovery](../README.md#recover-flashes-near-the-detector-center)
+   compare [central recovery](experimental-centroiding.md#recover-flashes-near-the-detector-center)
    off and on. Inject measured isolated flashes at the center, a few pixels
    away and on both sides of the replacement radius. Use flat and sloping
    backgrounds. Record missed flashes, extra hits and radial displacement.
