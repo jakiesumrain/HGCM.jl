@@ -201,6 +201,10 @@ See [live frame processing](docs/live-processing.md) for workspace reuse and
 a direct callback into a pBASEX spectrum accumulator. To finalize independent
 groups in parallel, use `foreach_detection_parallel!` with a
 `ParallelWorkspace` and one callback per worker.
+For dense frames with fixed profile fitting, try
+`ParallelWorkspace(workers=4, tiles=8, scheduling=:cooperative)` on four Julia
+threads. The default remains `:static`. See the [scheduling options and
+measured latency](docs/live-processing.md#schedule-fixed-profile-fits).
 
 ## Centroiding options
 

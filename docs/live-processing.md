@@ -102,6 +102,36 @@ tallies after the call returns.
 Each tally receives a consecutive part of the serial sequence. The spectrum
 can differ by floating-point roundoff because PBASEX adds the partial sums.
 
+### Schedule fixed profile fits
+
+For `overlap_method=:profile`, choose a schedule once when creating the
+parallel workspace. Keep the same settings, callbacks and pBASEX tallies.
+
+```julia
+parallel = ParallelWorkspace(; workers, tiles=8, scheduling=:cooperative)
+```
+
+| Schedule | How work is assigned |
+| --- | --- |
+| `:static` (default) | Each worker processes a contiguous range of labels and emits hits directly. |
+| `:balanced` | Assign each overlap group, largest first, to the worker with the lowest assigned pixel count. |
+| `:dynamic` | Free workers claim the next largest unprocessed group from a shared queue. |
+| `:cooperative` | Use the dynamic queue and share read-only peak searches and initial scores within large groups. |
+
+The three opt-in schedules buffer fitted hits until all groups finish.
+HGCM then emits the original label ranges to their original callbacks.
+This uses extra memory and delays the first callback, while keeping each
+worker's detection order and spectrum accumulation order unchanged.
+One worker, non-strided frames and other overlap methods retain the original
+processing path.
+
+Cooperative scans use at least 4,096 group pixels per chunk and at most
+the smaller of the worker and Julia thread counts. A group needs at least
+8,192 pixels for two chunks. Each task reads the same residual and stores
+its own scores. HGCM joins the tasks before sorting candidates. Position
+refinement, subtraction, refitting and pair tests remain serial within
+each group because they depend on previous updates.
+
 ## Experimental options during acquisition
 
 Both [PR #16 options](parameter-selection.md#evaluate-the-experimental-options)
@@ -203,6 +233,34 @@ frames/s, 17 of the 60 per-frame medians exceeded the 10 ms interval.
 The 50 frames/s result measures the processing budget. Establishing the
 end-to-end drop rate at a 4 Hz plot refresh also requires timing the live
 transport and plotting path.
+
+### Paired scheduling benchmark
+
+We repeated the two-recording comparison above with the same hardware,
+template, basis and fit settings. For each recording of N frames, the 60
+zero-based indices were `floor(i * (N - 1) / 59)` for i from 0 through 59.
+We rotated the order of five implementations across five warmed passes
+per frame. Times below are the median and 95th percentile of the 60
+per-frame medians, in milliseconds, from background estimation through
+pBASEX spectrum reduction.
+
+| Implementation | 1705 median | 1705 P95 | 187p75 median | 187p75 P95 | 187p75 over 10 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original HGCM `743903e` | 0.87 | 2.35 | 8.32 | 12.39 | 15/60 |
+| `:static` | 0.93 | 2.58 | 8.55 | 13.08 | 20/60 |
+| `:balanced` | 0.89 | 1.83 | 7.82 | 11.70 | 13/60 |
+| `:dynamic` | 0.87 | 1.78 | 7.88 | 11.80 | 13/60 |
+| `:cooperative` | 0.86 | 1.78 | 5.80 | 8.62 | 1/60 |
+
+All four schedules reproduced the original per-worker detection values
+and order (24,484 hits on `1705_1ms_ele` and 56,440 on `187p75_ele`) and
+all 120 spectra exactly. Groups reached 8,192 pixels in 55 dense frames
+and zero sparse frames. On the sparse sample the dynamic and cooperative
+modes therefore ran the same algorithm. Small timing differences can vary
+between runs. The highest cooperative per-frame median was 10.29 ms.
+Eight of the 300 individual dense-frame timings exceeded 10 ms, even
+before transport and plotting. Measure the full acquisition path before
+relying on 100 Hz operation.
 
 ## Measure latency across frame transitions
 
