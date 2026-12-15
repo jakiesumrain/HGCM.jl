@@ -81,6 +81,7 @@ mutable struct Workspace
     candidate_grid::CandidateGrid
     flash_fit_workspace::FlashFitWorkspace
     extra_histograms::Vector{Vector{Int}}
+    joint_windows::Union{Nothing,Vector{JointWindow}}
 end
 
 Workspace(visited, queue, candidates, histogram) = Workspace(visited, queue, candidates, histogram, nothing)
@@ -91,6 +92,9 @@ Workspace(visited, queue, candidates, histogram, labels, candidate_grid) =
 Workspace(visited, queue, candidates, histogram, labels, candidate_grid, flash_fit_workspace) =
     Workspace(visited, queue, candidates, histogram, labels, candidate_grid, flash_fit_workspace,
               Vector{Int}[])
+Workspace(visited, queue, candidates, histogram, labels, candidate_grid, flash_fit_workspace, extra_histograms) =
+    Workspace(visited, queue, candidates, histogram, labels, candidate_grid, flash_fit_workspace,
+              extra_histograms, nothing)
 
 function Workspace(; labeling::Symbol=:runs, tiles::Integer=Threads.nthreads())
     labeling in (:runs, :tiled, :stock) || throw(ArgumentError("labeling must be :runs, :tiled, or :stock"))
@@ -504,10 +508,10 @@ function append_traced!(detections, workspace, image, settings, background, weig
         end
         if settings.overlap_method === :joint_profile
             fit = settings.flash_fit::FlashFit
-            candidates = gradient_candidates!(workspace, image, background, settings.merge_radius;
-                                              saturation=fit.saturation)
+            gradient_candidates!(workspace, image, background, settings.merge_radius;
+                                 saturation=fit.saturation)
             fit_component!(detections, workspace.flash_fit_workspace, image, queue, fit, background;
-                           gradient_seeds=candidates, cut=settings.threshold + background)
+                           joint=workspace, cut=settings.threshold + background)
             return nothing
         end
         candidates = gradient_candidates!(workspace, image, background, settings.merge_radius)

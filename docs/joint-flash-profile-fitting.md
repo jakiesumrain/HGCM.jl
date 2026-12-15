@@ -415,6 +415,40 @@ This helps reject gradient peaks on broad pedestals.
 The `early_seed_cutoff` and `gradient_warm_start` options apply to the default residual-peak search.
 [Gradient-seeded profile fitting code](../src/flash_joint.jl)
 
+### Reuse template statistics
+
+The default `joint_solver=:reference` scans each template again on every
+amplitude sweep. Set `joint_solver=:optimized` in `FlashFit` to reuse the
+parts that stay constant while positions are fixed.
+
+Let $n$ be the number of visible pixels in the group fit, $R$ the current
+residual before background subtraction, and $K_i$ the shifted template for
+flash $i$. Treat the template as zero outside its window. All sums below
+exclude masked pixels. For each flash, the solver stores the window bounds,
+the subpixel phase and two numbers
+
+$$
+S_i = \sum K_i, \qquad D_i = \sum K_i^2 - S_i^2/n.
+$$
+
+Each sweep still reads the latest residual. For a valid window the solver
+updates the amplitude in the original candidate order using
+
+$$
+a_i' = \max\left(0, a_i + \frac{\sum K_i R - S_i (\sum R)/n}{D_i}\right).
+$$
+
+It immediately subtracts $(a_i'-a_i)K_i$ from the residual. The next
+candidate sees this change even when the two templates overlap.
+Both solvers use the same visibility checks, stopping tolerance and limit
+of 32 sweeps per solve.
+
+HGCM rebuilds the cache for each new amplitude solve, including after
+position changes, pruning or accepted pair splits. Each workspace allocates
+its own buffer on first use and reuses the storage. Small groups that
+converge quickly can gain little from the extra preparation.
+[Window and residual code](../src/joint_cache.jl)
+
 ## Test one flash versus two
 
 Set `split_min_rms_gain` to a finite positive value to run the pair test after either initial fit.
@@ -453,6 +487,7 @@ Measure recall, false detections, count bias, and position error by separation a
 | `saturation` | Masks pixels at or above the supplied value during profile fitting. Default is `Inf`. Group labeling still uses the supplied image. |
 | `overlap_area` | Selects which groups enter overlap handling. |
 | `overlap_method` | Chooses the initial fit. Default is `:profile`. |
+| `joint_solver` | Selects the amplitude solver for `:joint_profile` only. Default is `:reference`. Use `:optimized` to reuse template statistics. |
 | `merge_radius` | Merges gradient candidates in `:gradient` and `:joint_profile`. Default is 1.5 pixels. |
 | `split_min_rms_gain` | Sets the minimum score for the optional pair test after either profile fit. Default is `Inf`, which skips the test. |
 

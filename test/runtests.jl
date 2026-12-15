@@ -105,6 +105,49 @@ end
     joint_hits = sort(hits; by=hit -> hit.x)
     @test getproperty.(joint_hits, :x) == [16.0, 18.0]
     @test getproperty.(joint_hits, :weight) ≈ [145.0, 90.0] atol=0.05
+    @test workspace.joint_windows === nothing
+    optimized = Settings(threshold=15, min_area=2, overlap_area=9,
+        overlap_method=:joint_profile, flash_fit=FlashFit(profile; min_amplitude=46,
+            split_min_rms_gain=4, joint_solver=:optimized))
+    @test isequal(centroid!(Detection[], workspace, pair, optimized; background=60), hits)
+    @test length(workspace.joint_windows) == 2
+end
+
+@testset "Joint amplitude cache follows positions, masks and calibration" begin
+    @test_throws ArgumentError FlashFit(ones(3, 3); min_amplitude=10, joint_solver=:unknown)
+    workspace = Workspace()
+    for (radius, grid) in ((5, 4), (3, 1), (7, 3))
+        profile = [exp(-(x^2+y^2)/4) for x in -radius:radius, y in -4:4]
+        fit = FlashFit(profile; min_amplitude=10, subpixels=grid, joint_solver=:optimized)
+        residual = [sin(x-y) + x/3 for x in 1:25, y in 1:21]
+        for missing in (0, 1, 15)
+            residual[1:missing, :] .= NaN
+            total, n = HGCM.joint_residual_stats(residual)
+            for x in (1, 9, 13, 24), y in (1, 11, 20), dx in 0:grid-1
+                peak = HGCM.FittedFlash(x*grid + dx, y*grid, 17.25)
+                window = HGCM.joint_window(residual, fit, peak, n)
+                expected = HGCM.joint_score(residual, fit, peak.qx, peak.qy, total, n, peak.amplitude)
+                @test HGCM.cached_joint_score(residual, fit, window, total, n, peak.amplitude) === expected
+                a, b = copy(residual), copy(residual)
+                HGCM.update_residual!(a, fit, peak, -1)
+                HGCM.update_joint_residual!(b, fit, window, peak.amplitude)
+                @test isequal(a, b)
+            end
+        end
+        image = [60 + 130exp(-((x-2)^2+(y-9)^2)/4) + 120exp(-((x-6)^2+(y-9)^2)/4)
+                 for x in 1:24, y in 1:20]
+        image[10:11, 9] .= 120 # Neighboring group inside the template window.
+        for saturation in (Inf, 173.0), gain in (Inf, 4.0)
+            function detect(solver)
+                f = FlashFit(profile; min_amplitude=30, subpixels=grid, saturation,
+                             split_min_rms_gain=gain, joint_solver=solver)
+                s = Settings(threshold=20, min_area=2, overlap_area=8,
+                             overlap_method=:joint_profile, flash_fit=f)
+                centroid!(Detection[], workspace, image, s; background=60)
+            end
+            @test isequal(detect(:optimized), detect(:reference))
+        end
+    end
 end
 
 @testset "Adaptive flash-profile fitting" begin
@@ -525,6 +568,17 @@ end
         foreach_detection_parallel!(emitters, parallel, frame, settings; background=dark)
         @test vcat(outputs...) == expected
         @test count(!isempty, outputs) > 1
+        @test all(w -> w.joint_windows === nothing, parallel.workers)
+        if method === :joint_profile
+            optimized = Settings(threshold=12, min_area=2, overlap_area=8, overlap_method=method,
+                flash_fit=FlashFit(profile; min_amplitude=28, joint_solver=:optimized))
+            foreach(empty!, outputs)
+            foreach_detection_parallel!(emitters, parallel, frame, optimized; background=dark)
+            @test isequal(vcat(outputs...), expected)
+            buffers = [w.joint_windows for w in parallel.workers if w.joint_windows !== nothing]
+            @test length(buffers) >= 2
+            @test allunique(objectid.(buffers))
+        end
     end
     @test frame == original && dark == offsets
 

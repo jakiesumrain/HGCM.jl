@@ -77,7 +77,7 @@ end
 """
     FlashFit(profile; min_amplitude, min_separation=1.5, passes=3,
              saturation=Inf, subpixels=4, early_seed_cutoff=true,
-             gradient_warm_start=false, split_min_rms_gain=Inf)
+             gradient_warm_start=false, split_min_rms_gain=Inf, joint_solver=:reference)
 
 Prepare an odd-sized, nonnegative single-flash profile indexed as `profile[x, y]`,
 with its origin at the middle pixel. The fit normalizes it to unit peak.
@@ -100,6 +100,8 @@ has better gain than the integer seed and passes the separation check.
 `split_min_rms_gain` enables an experimental one-versus-two flash test.
 It is the minimum square root of the squared-error reduction per visible
 pixel, in the same units as the image. The default `Inf` disables the test.
+For `:joint_profile`, `joint_solver=:optimized` caches fixed-position template
+statistics during amplitude sweeps. The default is `:reference`.
 """
 struct FlashFit{N}
     kernels::Matrix{FlashKernel}
@@ -110,12 +112,14 @@ struct FlashFit{N}
     saturation::Float64
     early_seed_cutoff::Bool
     gradient_warm_start::Bool
+    optimized_joint::Bool
     split_min_rms_gain::Float64
 
     function FlashFit(profile::AbstractMatrix{<:Real}; min_amplitude,
                       min_separation=1.5, passes::Integer=3, saturation=Inf,
                       subpixels::Integer=4, early_seed_cutoff::Bool=true,
-                      gradient_warm_start::Bool=false, split_min_rms_gain=Inf)
+                      gradient_warm_start::Bool=false, split_min_rms_gain=Inf,
+                      joint_solver::Symbol=:reference)
         peak = validated_profile_peak(profile)
         isfinite(min_amplitude) && min_amplitude > 0 ||
             throw(ArgumentError("min_amplitude must be finite and positive"))
@@ -125,6 +129,8 @@ struct FlashFit{N}
         saturation > 0 || throw(ArgumentError("saturation must be positive"))
         subpixels >= 1 || throw(ArgumentError("subpixels must be positive"))
         split_min_rms_gain > 0 || throw(ArgumentError("split_min_rms_gain must be positive"))
+        joint_solver in (:reference, :optimized) ||
+            throw(ArgumentError("joint_solver must be :reference or :optimized"))
         n = Int(subpixels)
         offsets = -(n ÷ 2):(n - 1 - n ÷ 2)
         template = Matrix{Float64}(profile ./ peak)
@@ -132,7 +138,8 @@ struct FlashFit{N}
         trial_plans = n == 4 ? [FlashTrialPlan(kernels, x, y, step) for x in offsets, y in offsets, step in 1:2] :
                       Array{FlashTrialPlan}(undef, 0, 0, 0)
         return new{n}(kernels, trial_plans, min_amplitude, min_separation, passes,
-                      saturation, early_seed_cutoff, gradient_warm_start, split_min_rms_gain)
+                      saturation, early_seed_cutoff, gradient_warm_start,
+                      joint_solver === :optimized, split_min_rms_gain)
     end
 end
 
@@ -159,6 +166,7 @@ struct FittedFlash
 end
 
 include("spatial_refinement.jl")
+include("joint_cache.jl")
 
 struct FlashFitWorkspace
     residual::Vector{Float64}
@@ -499,7 +507,7 @@ function refit_flashes!(residual, owners, peaks, fit)
 end
 
 function fit_component!(detections, scratch, image, queue, fit, background;
-                        cut, gradient_seeds=nothing, adaptive=nothing, seed_workers=1,
+                        cut, joint=nothing, adaptive=nothing, seed_workers=1,
                         spatial=false)
     points = CartesianIndices(image)
     first_point = points[first(queue)]
@@ -541,22 +549,29 @@ function fit_component!(detections, scratch, image, queue, fit, background;
             residual[i, j] = Float64(value) - background
         end
     end
+    cache = nothing
     if adaptive !== nothing
         fit_adaptive_flashes!(residual, owners, peaks, members, adaptive, scratch, queue, points, origin, clipped)
-    elseif gradient_seeds === nothing
+    elseif joint === nothing
         fit_residual_flashes!(residual, owners, peaks, fit, scratch, queue, points, origin,
                               clipped, seed_workers, spatial)
     else
+        if fit.optimized_joint
+            if joint.joint_windows === nothing
+                joint.joint_windows = JointWindow[]
+            end
+            cache = joint.joint_windows
+        end
         fit_gradient_flashes!(residual, owners, peaks, members, fit, scratch,
-                              queue, points, origin, gradient_seeds, clipped)
+                              queue, points, origin, joint.candidates, clipped, cache)
     end
     if adaptive === nothing && isfinite(fit.split_min_rms_gain) && !isempty(peaks)
         original_count = length(peaks)
         split_flashes!(residual, owners, peaks, members, fit)
-        if gradient_seeds !== nothing && length(peaks) > original_count
+        if joint !== nothing && length(peaks) > original_count
             total, visible = joint_residual_stats(residual)
-            total = fit_joint_amplitudes!(residual, owners, peaks, fit, total, visible)
-            prune_joint_flashes!(residual, owners, peaks, fit, total, visible)
+            total = fit_joint_amplitudes!(residual, owners, peaks, fit, total, visible, cache)
+            prune_joint_flashes!(residual, owners, peaks, fit, total, visible, cache)
         end
     end
     for peak in peaks
