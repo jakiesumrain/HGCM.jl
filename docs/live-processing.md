@@ -219,3 +219,35 @@ The grid reset change reduced median sparse-frame centroiding time from
 Include dense-to-sparse transitions when timing a representative acquisition.
 Measure decoding, background correction, centroiding, and spectrum fitting
 together when comparing processing time with the frame interval.
+
+### Neighboring-group masking
+
+The fixed fitter now excludes bright pixels from other connected groups.
+The area test still runs first. In the guide, two groups of 21 pixels each
+enter the fit because the example sets the overlap threshold to 2. At 8 px
+separation, the 100 ADU flash moved from 8.50 to 8.00 px with the mask.
+With a 40 px cutoff, both groups use moments and already give exact centers.
+
+We compared the original fitter at `cee755f` and the masked fitter at `1ded3ca`
+on the same 60 frames per dataset as the occupancy benchmark. We kept
+its settings and alternated the two versions for six warmed passes.
+The table summarizes the median time per frame across those passes.
+The earlier occupancy measurements above predate the mask.
+
+| Recording | Median before → masked (ms) | P95 before → masked (ms) | Frames over 10 ms before → masked |
+| --- | ---: | ---: | ---: |
+| 1705_1ms_ele | 0.84 → 0.97 | 2.36 → 3.35 | 0 → 0 |
+| 187p75_ele | 8.26 → 10.08 | 12.13 → 14.92 | 14 → 31 |
+
+For the full recordings, the relative L2 change in the mean live pBASEX
+spectrum was 0.58% for 1705 and 0.85% for 187p75. These results describe
+this hardware and these frames. The mask can increase latency because
+each masked trial must recompute template statistics on its usable pixels.
+
+A separate all-quadrant Hansen–Law replay used each recording’s own template,
+a 4 ADU pair cutoff and no gradient warm start. With 60 px overlap on 1705
+(2,763 frames), counts rose from 1,266,246 to 1,269,518. With 200 px on
+187p75 (500 frames), counts rose from 516,047 to 516,912. The Xe 4d dip
+rose from 5.17% to 5.40% and from 20.72% to 20.77%, respectively, relative
+to each spectrum’s taller peak. These changes do not establish better
+resolution or a more accurate electron count.
