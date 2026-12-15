@@ -693,6 +693,7 @@ end
 end
 
 include("central_recovery.jl")
+include("scheduling.jl")
 
 @testset "Fixed profiles ignore bright pixels in a neighboring group" begin
     profile = [exp(-(x*x + y*y)/4.5) for x in -5:5, y in -5:5]
@@ -717,10 +718,13 @@ include("central_recovery.jl")
                 end
                 @test streamed == expected
             end
-            buckets = [Detection[], Detection[]]
-            foreach_detection_parallel!([h -> push!(v,h) for v in buckets],
-                                        parallel, frame, settings; background=bg)
-            @test vcat(buckets...) == expected
+            for mode in (:static, :balanced, :dynamic, :cooperative, :spatial)
+                parallel = ParallelWorkspace(workers=2, tiles=4, scheduling=mode)
+                buckets = [Detection[], Detection[]]
+                foreach_detection_parallel!([h -> push!(v,h) for v in buckets],
+                                            parallel, frame, settings; background=bg)
+                @test vcat(buckets...) == expected
+            end
         end
     end
 end

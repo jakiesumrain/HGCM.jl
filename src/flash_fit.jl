@@ -158,6 +158,8 @@ struct FittedFlash
     amplitude::Float64
 end
 
+include("spatial_refinement.jl")
+
 struct FlashFitWorkspace
     residual::Vector{Float64}
     owners::Vector{Int}
@@ -166,11 +168,14 @@ struct FlashFitWorkspace
     plateau::Vector{CartesianIndex{2}}
     members::Vector{Bool}
     widths::Vector{Int}
+    seed_chunks::Vector{Vector{Tuple{Float64,Int,Int}}}
+    refinement::RefinementPlan
 end
 
 FlashFitWorkspace() =
     FlashFitWorkspace(Float64[], Int[], FittedFlash[], Tuple{Float64,Int,Int}[],
-                      CartesianIndex{2}[], Bool[], Int[])
+                      CartesianIndex{2}[], Bool[], Int[], Vector{Tuple{Float64,Int,Int}}[],
+                      RefinementPlan())
 
 function fit_image_buffer!(buffer, width, height)
     n = width * height
@@ -472,24 +477,30 @@ function seed_clipped_regions!(seeds, plateau, owners, group, points, origin, n)
     return nothing
 end
 
+function refit_one!(residual, owners, peaks, fit, i)
+    peak = peaks[i]
+    iszero(peak.amplitude) && return nothing
+    owners[anchor(peak.qx, fit), anchor(peak.qy, fit)] = 0
+    update_residual!(residual, fit, peak, 1)
+    refined = refine_flash(residual, owners, peaks, fit, peak.qx, peak.qy)
+    peaks[i] = refined
+    if refined.amplitude > 0
+        owners[anchor(refined.qx, fit), anchor(refined.qy, fit)] = i
+        update_residual!(residual, fit, refined, -1)
+    end
+    return nothing
+end
+
 function refit_flashes!(residual, owners, peaks, fit)
     for i in eachindex(peaks)
-        peak = peaks[i]
-        iszero(peak.amplitude) && continue
-        owners[anchor(peak.qx, fit), anchor(peak.qy, fit)] = 0
-        update_residual!(residual, fit, peak, 1)
-        refined = refine_flash(residual, owners, peaks, fit, peak.qx, peak.qy)
-        peaks[i] = refined
-        if refined.amplitude > 0
-            owners[anchor(refined.qx, fit), anchor(refined.qy, fit)] = i
-            update_residual!(residual, fit, refined, -1)
-        end
+        refit_one!(residual, owners, peaks, fit, i)
     end
     return nothing
 end
 
 function fit_component!(detections, scratch, image, queue, fit, background;
-                        cut, gradient_seeds=nothing, adaptive=nothing)
+                        cut, gradient_seeds=nothing, adaptive=nothing, seed_workers=1,
+                        spatial=false)
     points = CartesianIndices(image)
     first_point = points[first(queue)]
     xlo = xhi = first_point[1]
@@ -533,7 +544,8 @@ function fit_component!(detections, scratch, image, queue, fit, background;
     if adaptive !== nothing
         fit_adaptive_flashes!(residual, owners, peaks, members, adaptive, scratch, queue, points, origin, clipped)
     elseif gradient_seeds === nothing
-        fit_residual_flashes!(residual, owners, peaks, fit, scratch, queue, points, origin, clipped)
+        fit_residual_flashes!(residual, owners, peaks, fit, scratch, queue, points, origin,
+                              clipped, seed_workers, spatial)
     else
         fit_gradient_flashes!(residual, owners, peaks, members, fit, scratch,
                               queue, points, origin, gradient_seeds, clipped)
@@ -555,42 +567,82 @@ function fit_component!(detections, scratch, image, queue, fit, background;
     return nothing
 end
 
+function score_seeds!(seeds, residual, fit, queue, points, origin, indices)
+    n = grid_size(fit)
+    @inbounds for i in indices
+        x, y = Tuple(points[queue[i]] - origin)
+        flash_seed(residual, x, y) || continue
+        amplitude, gain = fit_flash_at(residual, fit, n*x, n*y)
+        gain > 0 || continue
+        fit.early_seed_cutoff && amplitude < fit.min_amplitude && continue
+        push!(seeds, (-gain, n*y, n*x))
+    end
+    return nothing
+end
+
+# Only share the read-only scan. Finish all tasks before refining any peak
+# or subtracting its profile. The first chunk follows any saturated seeds.
+function share_seed_scan!(scratch, residual, fit, queue, points, origin, parts)
+    chunks = scratch.seed_chunks
+    while length(chunks) < parts - 1
+        push!(chunks, similar(scratch.seeds, 0))
+    end
+    @sync begin
+        for i in 2:parts
+            Threads.@spawn score_seeds!(empty!(chunks[i-1]), residual, fit, queue, points,
+                                        origin, strip_rows(length(queue), parts, i))
+        end
+        score_seeds!(scratch.seeds, residual, fit, queue, points, origin,
+                     strip_rows(length(queue), parts, 1))
+    end
+    for i in 1:parts-1
+        append!(scratch.seeds, chunks[i])
+    end
+end
+
+function refine_seed(residual, owners, peaks, fit, seed)
+    rank, qy, qx = seed
+    n = grid_size(fit)
+    # An earlier subtraction may have removed this unmasked peak.
+    if isfinite(rank) && !flash_seed(residual, qx ÷ n, qy ÷ n)
+        return FittedFlash(qx, qy, 0.0)
+    end
+    return refine_flash(residual, owners, peaks, fit, qx, qy,
+                        fit.gradient_warm_start && isfinite(rank))
+end
+
 function fit_residual_flashes!(residual, owners, peaks, fit, scratch,
-                               queue, points, origin, clipped)
+                               queue, points, origin, clipped, seed_workers, spatial)
     seeds = scratch.seeds
     n = grid_size(fit)
+    parts = min(seed_workers, length(queue) ÷ 4096)
+    workers = spatial ? parts : 1
     for pass in 1:fit.passes
         empty!(seeds)
         if pass == 1 && clipped
             seed_clipped_regions!(seeds, scratch.plateau, owners, queue, points, origin, n)
             fill!(owners, 0)
         end
-        @inbounds for index in queue
-            x, y = Tuple(points[index] - origin)
-            flash_seed(residual, x, y) || continue
-            amplitude, gain = fit_flash_at(residual, fit, n*x, n*y)
-            gain > 0 || continue
-            if fit.early_seed_cutoff && amplitude < fit.min_amplitude
-                continue
-            end
-            push!(seeds, (-gain, n*y, n*x))
+        if parts > 1
+            share_seed_scan!(scratch, residual, fit, queue, points, origin, parts)
+        else
+            score_seeds!(seeds, residual, fit, queue, points, origin, eachindex(queue))
         end
         isempty(seeds) && break
         sort!(seeds)
-        for (rank, qy, qx) in seeds
-            # An earlier subtraction may have removed this unmasked peak.
-            if isfinite(rank) && !flash_seed(residual, qx ÷ n, qy ÷ n)
-                continue
+        if workers > 1 && length(seeds) >= MIN_SPATIAL_JOBS
+            spatial_seeds!(scratch.refinement, residual, owners, peaks, fit, seeds, workers)
+        else
+            for seed in seeds
+                peak = refine_seed(residual, owners, peaks, fit, seed)
+                peak.amplitude > 0 || continue
+                push!(peaks, peak)
+                owners[anchor(peak.qx, fit), anchor(peak.qy, fit)] = length(peaks)
+                update_residual!(residual, fit, peak, -1)
             end
-            gradient_start = fit.gradient_warm_start && isfinite(rank)
-            peak = refine_flash(residual, owners, peaks, fit, qx, qy, gradient_start)
-            peak.amplitude > 0 || continue
-            push!(peaks, peak)
-            owners[anchor(peak.qx, fit), anchor(peak.qy, fit)] = length(peaks)
-            update_residual!(residual, fit, peak, -1)
         end
-        refit_flashes!(residual, owners, peaks, fit)
+        refit_pass!(scratch.refinement, residual, owners, peaks, fit, workers)
     end
-    refit_flashes!(residual, owners, peaks, fit)
+    refit_pass!(scratch.refinement, residual, owners, peaks, fit, workers)
     return nothing
 end

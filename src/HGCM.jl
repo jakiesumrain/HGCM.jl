@@ -99,23 +99,36 @@ function Workspace(; labeling::Symbol=:runs, tiles::Integer=Threads.nthreads())
     return Workspace(falses(0, 0), Int[], Detection[], zeros(Int, 65536), labels)
 end
 
+include("scheduling.jl")
+
 """
-    ParallelWorkspace(; workers=Threads.nthreads(), tiles=Threads.nthreads())
+    ParallelWorkspace(; workers=Threads.nthreads(), tiles=Threads.nthreads(), scheduling=:static)
 
 Reusable scratch for one frame processed by `foreach_detection_parallel!`.
 Use one callback per worker. `tiles` controls strip labeling and `workers`
 controls the number of groups of connected components finalized in parallel.
+For fixed profile fits, `:static` keeps contiguous label ranges, `:balanced`
+assigns large groups first by pixel count, and `:dynamic` lets workers claim
+the next largest group. `:cooperative` also shares large seed scans.
+`:spatial` additionally refines independent flashes concurrently.
+The experimental modes buffer overlap results to preserve callback order.
 """
 struct ParallelWorkspace
     labels::LabelWorkspace
     workers::Vector{Workspace}
+    scheduling::Symbol
+    schedule::ProfileSchedule
 end
 
-function ParallelWorkspace(; workers::Integer=Threads.nthreads(), tiles::Integer=Threads.nthreads())
+function ParallelWorkspace(; workers::Integer=Threads.nthreads(), tiles::Integer=Threads.nthreads(),
+                           scheduling::Symbol=:static)
     workers > 0 || throw(ArgumentError("workers must be positive"))
     tiles > 0 || throw(ArgumentError("tiles must be positive"))
+    scheduling in (:static, :balanced, :dynamic, :cooperative, :spatial) ||
+        throw(ArgumentError("unknown parallel scheduling mode: $scheduling"))
     return ParallelWorkspace(LabelWorkspace(Int(tiles)),
-                             [Workspace(; labeling=:stock) for _ in 1:Int(workers)])
+                             [Workspace(; labeling=:stock) for _ in 1:Int(workers)],
+                             scheduling, ProfileSchedule(Int(workers)))
 end
 
 """
@@ -364,6 +377,11 @@ function parallel_frame!(emitters, workspace, image, settings, background)
     parents, components = label_components!(workspace.labels, image, cut, background)
     isempty(parents) && return nothing
     workers = min(length(emitters), length(parents))
+    if workspace.scheduling !== :static && settings.overlap_method === :profile &&
+       length(emitters) > 1 && threadable(image) && settings.overlap_area <= length(image)
+        return scheduled_profiles!(emitters, workspace, image, settings, cut, background,
+                                   parents, components, workers)
+    end
     if workers == 1 || !threadable(image)
         return finalize_components!(DetectionCallback(first(emitters)), first(workspace.workers),
                                     image, settings, cut, background, parents, components,
