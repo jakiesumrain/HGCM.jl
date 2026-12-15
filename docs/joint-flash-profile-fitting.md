@@ -110,8 +110,20 @@ For each eligible group, HGCM starts with its pixel bounding box.
 It extends the box by half the kernel size plus two pixels on each side.
 It clips this box to the detector limits. The fit can use pixels below the threshold inside this box.
 
-Let $W$ denote the resulting rectangle. For $p\in W$, the initial residual is $R_p=I_p-B$.
-HGCM masks a pixel if its supplied value satisfies $I_p\ge \texttt{saturation}$.
+Let $W$ denote the resulting rectangle for group $G$.
+By default, HGCM masks above-threshold pixels outside $G$ and all saturated pixels.
+The initial residual in $W$ is
+
+$$
+R_p =
+\begin{cases}
+\mathrm{NaN} & I_p \ge \texttt{saturation},\\
+\mathrm{NaN} & p\notin G \text{ and } I_p>B+t,\\
+I_p-B & \text{otherwise}.
+\end{cases}
+$$
+
+For a dark map, use the local background $B_p$ in place of $B$. A faint tail from another flash can still contribute at or below the threshold.
 HGCM stores a masked pixel as `NaN` and excludes nonfinite residual values from least squares.
 The workspace reuses the residual, anchor grid, and candidate buffers across groups and frames.
 HGCM uses only the active rectangle of each image buffer.

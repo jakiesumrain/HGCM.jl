@@ -694,3 +694,76 @@ end
 
 include("central_recovery.jl")
 include("scheduling.jl")
+
+@testset "Fixed profiles ignore bright pixels in a neighboring group" begin
+    profile = [exp(-(x*x + y*y)/4.5) for x in -5:5, y in -5:5]
+    frame = fill(60.0, 41, 41)
+    frame[10:20, 16:26] .+= 160 .* profile
+    frame[18:28, 16:26] .+= 100 .* profile
+    parallel = ParallelWorkspace(workers=2, tiles=4)
+    for gain in (Inf, 4.0), warm in (false, true)
+        fit = FlashFit(profile; min_amplitude=60, min_separation=2,
+                      gradient_warm_start=warm, split_min_rms_gain=gain)
+        settings = Settings(threshold=28, min_area=2, overlap_area=2, flash_fit=fit)
+        expected = centroid!(Detection[], Workspace(), frame, settings; background=60)
+        @test [(h.x, h.y, h.area, h.method) for h in expected] ==
+              [(15.0, 21.0, 21, :profile), (23.0, 21.0, 21, :profile)]
+        for bg in (60, fill(60.0, size(frame)))
+            for labeling in (:stock, :runs, :tiled)
+                ws = Workspace(; labeling, tiles=4)
+                @test centroid!(Detection[], ws, frame, settings; background=bg) == expected
+                streamed = Detection[]
+                foreach_detection!(ws, frame, settings; background=bg) do hit
+                    push!(streamed, hit)
+                end
+                @test streamed == expected
+            end
+            for mode in (:static, :balanced, :dynamic, :cooperative, :spatial)
+                parallel = ParallelWorkspace(workers=2, tiles=4, scheduling=mode)
+                buckets = [Detection[], Detection[]]
+                foreach_detection_parallel!([h -> push!(v,h) for v in buckets],
+                                            parallel, frame, settings; background=bg)
+                @test vcat(buckets...) == expected
+            end
+        end
+    end
+end
+
+@testset "Masked prefix and SIMD scores match an ordered scalar scan" begin
+    profile = [exp(-(x*x + 1.5y*y)/4.5) for x in -4:4, y in -3:3]
+    image = [40cos(x/2) + 7sin(y) for x in 1:25, y in 1:23]
+    for n in (3, 4)
+        fit = FlashFit(profile; min_amplitude=1, subpixels=n)
+        w, h = size(first(fit.kernels).pixels)
+        # A full-window scalar reference always sums the surviving weights
+        # from scratch, including when no samples are missing.
+        function reference(frame, qx, qy)
+            k = fit.kernels[HGCM.phase(qx, fit), HGCM.phase(qy, fit)].pixels
+            x = HGCM.anchor(qx, fit) - w÷2 - 1
+            y = HGCM.anchor(qy, fit) - h÷2 - 1
+            return HGCM.fit_masked_flash(frame, k, x, y)
+        end
+        frame = copy(image)
+        patch = view(frame, 13-w÷2:13+w÷2, 12-h÷2:12+h÷2)
+        for i in 1:length(patch)
+            copyto!(frame, image)
+            patch[i] = isodd(i) ? NaN : Inf
+            qx, qy = n*13, n*12
+            @test HGCM.fit_flash_at(frame, fit, qx, qy) === reference(frame, qx, qy)
+            for step in (n == 4 ? (1, 2) : (1,))
+                expected = map(p -> reference(frame, p...), HGCM.trial_positions(qx, qy, step))
+                @test HGCM.score_flash_trials(frame, fit, qx, qy, step) === expected
+            end
+        end
+        # Cross the minimum-visibility threshold in only some lanes.
+        for masked in (length(patch)÷2, length(patch)÷2 + 1, length(patch))
+            copyto!(frame, image)
+            patch[1:masked] .= NaN
+            for dx in 0:n-1, dy in 0:n-1
+                qx, qy = n*13+dx, n*12+dy
+                expected = map(p -> reference(frame, p...), HGCM.trial_positions(qx, qy, 1))
+                @test HGCM.score_flash_trials(frame, fit, qx, qy, 1) === expected
+            end
+        end
+    end
+end

@@ -55,7 +55,7 @@ function fit_jobs!(plan, worker, scratch, image, fit, cut, background, component
         trace_component!(scratch, image, components[i].first_pixel, cut, background)
         hits = empty!(plan.results[plan.slot[i]])
         fit_component!(hits, scratch.flash_fit_workspace, image, scratch.queue, fit,
-                       background; seed_workers=helpers, spatial)
+                       background; cut, seed_workers=helpers, spatial)
     end
 end
 

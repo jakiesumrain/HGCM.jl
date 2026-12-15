@@ -81,12 +81,12 @@ end
         fit = FlashFit(profile; min_amplitude=50, min_separation=2, saturation=240,
                        subpixels=grid, gradient_warm_start=warm, early_seed_cutoff=false)
         expected = Detection[]
-        HGCM.fit_component!(expected, serial, frame, queue, fit, 20)
+        HGCM.fit_component!(expected, serial, frame, queue, fit, 20; cut=32)
         @test length(expected) >= HGCM.MIN_SPATIAL_JOBS
         for _ in 1:3
             actual = Detection[]
             HGCM.fit_component!(actual, spatial, frame, queue, fit, 20;
-                                seed_workers=4, spatial=true)
+                                cut=32, seed_workers=4, spatial=true)
             @test isequal(actual, expected)
             @test isequal(spatial.peaks, serial.peaks)
             @test isequal(spatial.residual, serial.residual)

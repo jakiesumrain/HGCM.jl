@@ -499,7 +499,7 @@ function append_traced!(detections, workspace, image, settings, background, weig
         end
         if settings.overlap_method === :profile
             fit_component!(detections, workspace.flash_fit_workspace, image, queue,
-                           settings.flash_fit::FlashFit, background)
+                           settings.flash_fit::FlashFit, background; cut=settings.threshold + background)
             return nothing
         end
         if settings.overlap_method === :joint_profile
