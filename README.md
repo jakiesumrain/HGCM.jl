@@ -211,10 +211,11 @@ See [live frame processing](docs/live-processing.md) for workspace reuse and
 a direct callback into a pBASEX spectrum accumulator. To finalize independent
 groups in parallel, use `foreach_detection_parallel!` with a
 `ParallelWorkspace` and one callback per worker.
-For dense frames with fixed profile fitting, try
-`ParallelWorkspace(workers=4, tiles=8, scheduling=:spatial)` on four Julia
-threads. Use `:cooperative` to share seed scoring while keeping refinement
-serial within each group. The default remains `:static`. See the [scheduling options and
+For fixed profile fitting, `ParallelWorkspace(workers=4, tiles=8)` uses
+`scheduling=:spatial` by default. Workers can share seed scoring and refine
+independent flashes in large groups. HGCM buffers fitted hits to preserve
+each callback's detection order. Set `scheduling=:static` to send hits
+directly as each worker finds them. See the [scheduling options and
 measured latency](docs/live-processing.md#schedule-fixed-profile-fits).
 
 ## Centroiding options

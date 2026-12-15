@@ -1,5 +1,5 @@
 @testset "Profile scheduling preserves each callback stream" begin
-    @test ParallelWorkspace().scheduling === :static
+    @test ParallelWorkspace().scheduling === :spatial
     @test_throws ArgumentError ParallelWorkspace(scheduling=:unknown)
     profile = [exp(-(x^2+y^2)/3) for x in -3:3, y in -3:3]
     settings = Settings(threshold=12, min_area=2, overlap_area=10,
@@ -27,7 +27,12 @@
                                     settings; background=bg)
         outputs
     end
-    reference = ParallelWorkspace(workers=4, tiles=4)
+    reference = ParallelWorkspace(workers=4, tiles=4, scheduling=:static)
+    default_ws = ParallelWorkspace(workers=4, tiles=4)
+    spatial = ParallelWorkspace(workers=4, tiles=4, scheduling=:spatial)
+    @test isequal(collect_hits(default_ws, dense, 60), collect_hits(spatial, dense, 60))
+    @test any(s -> !isempty(s.flash_fit_workspace.refinement.pending), default_ws.workers) ==
+          (Threads.nthreads() > 1)
     for mode in (:balanced, :dynamic, :cooperative, :spatial)
         w = ParallelWorkspace(workers=4, tiles=4, scheduling=mode)
         for (image, bg) in ((dense, 60), (sparse, 60), (single, 60),
