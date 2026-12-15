@@ -17,6 +17,8 @@ struct FlashTrialPlan
     offset_y::NTuple{8,Int}
     total::NTuple{8,Float64}
     variance::NTuple{8,Float64}
+    # Kernel-relative weights first. Only optimized compact plans append
+    # the detector-aligned weights used by joint position refinement.
     weights::Vector{FlashTrialVector}
     row_prefix::Vector{NTuple{2,NTuple{8,Float64}}}
 end
@@ -139,6 +141,7 @@ struct FlashFit{N}
         trial_plans = n == 4 ? [FlashTrialPlan(kernels, x, y, step) for x in offsets, y in offsets, step in 1:2] :
                       Array{FlashTrialPlan}(undef, 0, 0, 0)
         compact = joint_solver === :optimized && compact_joint_kernels(kernels)
+        compact && n == 4 && append_joint_trial_weights!(trial_plans)
         return new{n}(kernels, trial_plans, min_amplitude, min_separation, passes,
                       saturation, early_seed_cutoff, gradient_warm_start,
                       joint_solver === :optimized, compact, split_min_rms_gain)

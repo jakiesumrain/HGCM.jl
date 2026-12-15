@@ -249,6 +249,61 @@ function fit_joint_amplitudes!(residual, owners, peaks, fit, total, n, cache::Ve
     return total
 end
 
+# Align the eight trial kernels in detector coordinates. With four phases
+# and steps 2 and 1, the shifted 10-pixel boxes start at column/row 2 or
+# 3 relative to the current 13-pixel window. Their union spans 2:12.
+const JOINT_TRIAL_WIDTH = JOINT_SUPPORT + 1
+const JOINT_TRIAL_OFFSET = JOINT_FAST_WIDTH^2
+
+function append_joint_trial_weights!(plans)
+    for plan in plans
+        weights = resize!(plan.weights, JOINT_TRIAL_OFFSET + JOINT_TRIAL_WIDTH^2)
+        for y in 1:JOINT_TRIAL_WIDTH, x in 1:JOINT_TRIAL_WIDTH
+            weights[JOINT_TRIAL_OFFSET+x+(y-1)*JOINT_TRIAL_WIDTH] = ntuple(Val(8)) do lane
+                col = x+1-plan.offset_x[lane]
+                row = y+1-plan.offset_y[lane]
+                weights[col+(row-1)*JOINT_FAST_WIDTH][lane]
+            end
+        end
+    end
+    return nothing
+end
+
+# Every possible trial window lies inside this halo. If at most 84 pixels
+# are missing, every 13×13 trial has at least 85 visible pixels.
+function joint_trial_region(residual, fit, peak)
+    x, y = anchor(peak.qx, fit), anchor(peak.qy, fit)
+    r = JOINT_FAST_WIDTH÷2 + 1
+    if x <= r || y <= r || x+r > size(residual, 1) || y+r > size(residual, 2)
+        return false, false
+    end
+    missing = 0
+    @inbounds for j in y-r:y+r
+        @simd for i in x-r:x+r
+            missing += !isfinite(residual[i, j])
+        end
+    end
+    return missing <= JOINT_FAST_WIDTH^2 ÷ 2, iszero(missing)
+end
+
+# Broadcast a single residual pixel across all eight trials. Zero padding
+# preserves the reference accumulation order for each shifted kernel.
+function joint_trial_sums(residual, fit, qx, qy, step)
+    weights = fit.trial_plans[phase(qx, fit), phase(qy, fit), step].weights
+    left = anchor(qx, fit) - JOINT_TRIAL_WIDTH÷2 - 1
+    top = anchor(qy, fit) - JOINT_TRIAL_WIDTH÷2 - 1
+    product = sums = squares = ntuple(_ -> VecElement(0.0), Val(8))
+    @inbounds for y in 1:JOINT_TRIAL_WIDTH, x in 1:JOINT_TRIAL_WIDTH
+        z = residual[left+x, top+y]
+        isfinite(z) || continue
+        k = weights[JOINT_TRIAL_OFFSET+x+(y-1)*JOINT_TRIAL_WIDTH]
+        sums = add_trials(sums, k)
+        squares = add_trials(squares, trial_products(k, k))
+        product = add_trials(product, trial_products(k, ntuple(_ -> VecElement(z), Val(8))))
+    end
+    return product, sums, squares
+end
+
 # The sum of all refinement steps is at most one pixel on each axis.
 # Check the union of the possible trial windows once, including the halo.
 @inline function clean_joint_trials(residual, fit, peak)

@@ -274,6 +274,62 @@ end
     end
 end
 
+@testset "Joint position batches preserve all eight scalar scores" begin
+    profile = zeros(11, 11)
+    profile[2:10, 2:10] .= [exp(-(x^2+2y^2+x*y)/9) for x in -4:4, y in -4:4]
+    fit = FlashFit(profile; min_amplitude=5, joint_solver=:optimized)
+    baseline = FlashFit(profile; min_amplitude=5)
+    @test all(p -> length(p.weights) == 169, baseline.trial_plans)
+    @test all(p -> length(p.weights) == 169+121, fit.trial_plans)
+    @test isempty(FlashFit(profile; min_amplitude=5, subpixels=3, joint_solver=:optimized).trial_plans)
+    for (a, b) in zip(baseline.trial_plans, fit.trial_plans)
+        @test a.weights == b.weights[1:169]
+    end
+    profile[1, 6] = 1e-30
+    tail = FlashFit(profile; min_amplitude=5, joint_solver=:optimized)
+    @test all(p -> length(p.weights) == 169, tail.trial_plans)
+
+    for missing in (0, 7, 84)
+        residual = [sin(x-y) + x/3 + 80exp(-((x-8)^2+(y-8)^2)/6) for x in 1:15, y in 1:15]
+        # Put all the missing pixels inside the central 13 × 13 window.
+        window = view(residual, 2:14, 2:14)
+        window[1:missing] .= NaN
+        total, n = HGCM.joint_residual_stats(residual)
+        for qx in 30:33, qy in 30:33, step in (2, 1)
+            peak = HGCM.FittedFlash(qx, qy, 0.0)
+            @test HGCM.joint_trial_region(residual, fit, peak) == (true, missing == 0)
+            products, sums, squares = HGCM.joint_trial_sums(residual, fit, qx, qy, step)
+            for (lane, (x, y)) in enumerate(HGCM.trial_positions(qx, qy, step))
+                s = sums[lane].value
+                norm2 = squares[lane].value - s*s/n
+                score = HGCM.joint_amplitude(products[lane].value, s, norm2, total, n, 0.0)
+                @test score === HGCM.joint_score(residual, fit, x, y, total, n)
+            end
+        end
+    end
+
+    # Compare complete searches with a forbidden move, a close neighbor,
+    # a cropped halo and masks on either side of the visibility threshold.
+    for x in (7, 8), missing in (0, 84, 85)
+        residual = [8 + 90exp(-((i-x-1)^2+(j-9)^2)/7) for i in 1:21, j in 1:17]
+        window = view(residual, x-6:x+6, 2:14)
+        window[1:missing] .= NaN
+        members = trues(size(residual))
+        members[x+1, 9] = false
+        peaks = [HGCM.FittedFlash(4x+1, 33, 10.0), HGCM.FittedFlash(4x+8, 32, 5.0)]
+        owners = zeros(Int, size(residual))
+        owners[x, 8], owners[x+2, 8] = 1, 2
+        @test first(HGCM.joint_trial_region(residual, fit, peaks[1])) == (x == 8 && missing <= 84)
+        total, n = HGCM.joint_residual_stats(residual)
+        function refine(cache)
+            r, o, p = copy(residual), copy(owners), copy(peaks)
+            result = HGCM.refine_joint_positions!(r, o, p, members, fit, total, n, cache)
+            return result, r, o, p
+        end
+        @test isequal(refine(HGCM.JointWindow[]), refine(nothing))
+    end
+end
+
 @testset "Compact split scores retain the full patch background" begin
     profile = zeros(11, 11)
     profile[2:10, 2:10] .= [exp(-(x^2+y^2)/(2*1.3^2)) for x in -4:4, y in -4:4]

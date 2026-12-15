@@ -493,19 +493,51 @@ This check applies only to two usable, complete windows with verified
 boxes. It controls the order of reads. It does not change the minimum
 separation for accepting two flashes.
 
-During position refinement, all trial windows fit inside the starting
-window plus one pixel on each side. HGCM checks this larger region once
-per flash and pass. If all pixels are inside the image and finite, it can
-reuse the stored template sums for each trial. In this case, HGCM
-checks the distance to neighboring flashes only when the trial would
-improve the score. It still rejects any move that fails the distance
-check. If any pixel is missing, the solver checks each trial separately.
-
 HGCM rebuilds the cache for each new amplitude solve, including after
 position changes, pruning or accepted pair splits. Each workspace allocates
 its own buffer on first use and reuses the storage. Small groups that
 converge quickly can gain little from the extra preparation.
 [Window and residual code](../src/joint_cache.jl)
+
+### Score eight trial positions together
+
+For each flash, HGCM tests eight moves around its current position.
+With `subpixels=4`, it first tries half-pixel steps. It then tries
+quarter-pixel steps around the winner. All eight moves **within one
+step** see the same residual image and shared background.
+
+When `joint_solver=:optimized` and the template passes the zero-weight
+check, HGCM can score those eight moves together on this grid. It aligns
+the eight shifted templates with the detector pixels. Their 10 × 10 boxes
+fit inside one 11 × 11 square. HGCM reads each visible pixel in that
+square once and uses its value in eight separate sums. It skips masked
+pixels in all eight sums. Each trial keeps the original pixel order.
+
+Three different regions matter here.
+
+| Region | Purpose |
+|---|---|
+| 11 × 11 | Contains all potentially nonzero weights for one step |
+| 13 × 13 | Determines whether an individual trial has enough visible pixels |
+| 15 × 15 | Covers every trial window over both steps for this flash |
+
+Each trial needs at least 85 visible pixels out of 169. If the 15 × 15
+region has at most 84 missing pixels, even the worst case leaves
+$169-84=85$ visible pixels. With more missing pixels or a cropped region,
+HGCM checks each window separately. A trial can still pass this check.
+
+HGCM considers the scores in the original order. A move must improve the
+score, stay in the connected group and satisfy the minimum separation.
+An equal score keeps the earlier position. HGCM finishes one flash and
+updates the residual before moving to the next flash.
+
+The aligned weights contain 242 KiB of data per eligible calibration.
+Julia can reserve extra capacity when it grows the weight vectors. In
+the Julia 1.12.4 benchmark the calibration retained 810 KiB more in
+total. Workers share this storage. Reuse the `FlashFit` object across
+frames to pay this cost once. Other subpixel grids and templates keep
+the individual scoring path. The reference solver and the default
+profile fitter do not need these weights.
 
 ## Test one flash versus two
 

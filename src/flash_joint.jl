@@ -97,26 +97,48 @@ end
 
 function refine_joint_positions!(residual, owners, peaks, members, fit, total, n, cache)
     changed = false
+    aligned = cache !== nothing && fit.compact_joint && grid_size(fit) == 4
     for (i, peak) in enumerate(peaks)
         qx, qy = peak.qx, peak.qy
-        clean = cache !== nothing && clean_joint_trials(residual, fit, peak)
+        if !aligned
+            batch = false
+            clean = cache !== nothing && clean_joint_trials(residual, fit, peak)
+        else
+            batch, clean = joint_trial_region(residual, fit, peak)
+        end
         a, gain, sumk = score_joint_trial(clean, residual, fit, qx, qy, total, n, peak.amplitude)
         update_residual!(residual, fit, peak, 1)
         total += peak.amplitude*sumk
         owners[anchor(qx, fit), anchor(qy, fit)] = 0
         step = max(1, grid_size(fit)÷2)
         while step > 0
-            for (x, y) in trial_positions(qx, qy, step)
-                # A clean halo guarantees that all trials are inside the
-                # image. Only a winning score needs a neighbor search.
-                if clean
-                    members[anchor(x, fit), anchor(y, fit)] || continue
-                else
+            positions = trial_positions(qx, qy, step)
+            if batch
+                # Score all eight positions against the same residual, then
+                # apply the original eligibility checks and tie order.
+                products, sums, squares = joint_trial_sums(residual, fit, qx, qy, step)
+                for lane in eachindex(positions)
+                    trial_sum = sums[lane].value
+                    norm2 = squares[lane].value - trial_sum*trial_sum/n
+                    norm2 > eps(Float64) || continue
+                    trial_a, trial_gain, _ = joint_amplitude(products[lane].value, trial_sum,
+                                                             norm2, total, n, 0.0)
+                    trial_gain > gain || continue
+                    x, y = positions[lane]
                     joint_center_allowed(owners, members, peaks, fit, x, y) || continue
-                end
-                trial_a, trial_gain, trial_sum = score_joint_trial(clean, residual, fit, x, y, total, n)
-                if trial_gain > gain && (!clean || is_separated(owners, peaks, fit, x, y))
                     qx, qy, a, gain, sumk = x, y, trial_a, trial_gain, trial_sum
+                end
+            else
+                for (x, y) in positions
+                    if clean
+                        members[anchor(x, fit), anchor(y, fit)] || continue
+                    else
+                        joint_center_allowed(owners, members, peaks, fit, x, y) || continue
+                    end
+                    trial_a, trial_gain, trial_sum = score_joint_trial(clean, residual, fit, x, y, total, n)
+                    if trial_gain > gain && (!clean || is_separated(owners, peaks, fit, x, y))
+                        qx, qy, a, gain, sumk = x, y, trial_a, trial_gain, trial_sum
+                    end
                 end
             end
             step ÷= 2
