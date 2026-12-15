@@ -569,7 +569,11 @@ function fit_component!(detections, scratch, image, queue, fit, background;
     end
     if adaptive === nothing && isfinite(fit.split_min_rms_gain) && !isempty(peaks)
         original_count = length(peaks)
-        split_flashes!(residual, owners, peaks, members, fit)
+        if cache !== nothing
+            split_flashes!(residual, owners, peaks, members, fit, compact_split_score)
+        else
+            split_flashes!(residual, owners, peaks, members, fit)
+        end
         if joint !== nothing && length(peaks) > original_count
             total, visible = joint_residual_stats(residual)
             total = fit_joint_amplitudes!(residual, owners, peaks, fit, total, visible, cache)

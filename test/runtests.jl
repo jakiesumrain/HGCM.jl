@@ -240,6 +240,49 @@ end
           HGCM.joint_score(residual, fit, peak.qx, peak.qy, total, n, peak.amplitude)
 end
 
+@testset "Compact split scores retain the full patch background" begin
+    profile = zeros(11, 11)
+    profile[2:10, 2:10] .= [exp(-(x^2+y^2)/(2*1.3^2)) for x in -4:4, y in -4:4]
+    for grid in (1, 3, 4)
+        fit = FlashFit(profile; min_amplitude=5, subpixels=grid, joint_solver=:optimized)
+        @test fit.compact_joint
+        for (x, y) in ((13, 14), (1, 2), (24, 26)), masked in (false, true)
+            residual = [8 + i/7 + sin(i+j) + 85exp(-((i-x)^2+(j-y)^2)/3) +
+                        65exp(-((i-x-2)^2+(j-y)^2)/4) for i in 1:25, j in 1:26]
+            masked && (residual[x, y] = NaN)
+            point = (grid*x, grid*y)
+            patch = HGCM.split_patch(residual, fit, point)
+            for dx in 0:grid-1, dy in 0:grid-1
+                p = (point[1]+dx, point[2]-dy)
+                @test HGCM.compact_split_score(patch, fit, p) === HGCM.split_score(patch, fit, p)
+                # Opposite phases, partial overlap and disjoint supports.
+                for offset in (1, 2, 11)
+                    q = (point[1]+offset*grid-dx, point[2]+dy)
+                    @test HGCM.compact_split_score(patch, fit, p, q) ===
+                          HGCM.split_score(patch, fit, p, q)
+                end
+            end
+        end
+    end
+
+    # A fixed pair on a clean patch exercises both the separation check
+    # during refinement and the common one-versus-two acceptance test.
+    image = fill(60.0, 35, 32)
+    image[11:21, 10:20] .+= 145 .* profile
+    image[13:23, 10:20] .+= 90 .* profile
+    function detect(solver, cutoff)
+        fit = FlashFit(profile; min_amplitude=46, joint_solver=solver, split_min_rms_gain=cutoff)
+        settings = Settings(; threshold=15, min_area=2, overlap_area=9,
+                            overlap_method=:joint_profile, flash_fit=fit)
+        return centroid!(Detection[], Workspace(), image, settings; background=60)
+    end
+    for (cutoff, expected) in ((1.0, 2), (100.0, 1))
+        hits = detect(:reference, cutoff)
+        @test length(hits) == expected
+        @test isequal(detect(:optimized, cutoff), hits)
+    end
+end
+
 @testset "Adaptive flash-profile fitting" begin
     profile = [exp(-(x^2 + y^2) / (2*1.7^2)) for x in -8:8, y in -8:8]
     flash(cx, cy, width, amplitude) = [

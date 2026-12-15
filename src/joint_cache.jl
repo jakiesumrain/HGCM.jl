@@ -23,6 +23,23 @@ function joint_window(residual, fit, peak, n, index)
     left = anchor(peak.qx, fit) - size(kernel, 1) ÷ 2 - 1
     top = anchor(peak.qy, fit) - size(kernel, 2) ÷ 2 - 1
     cols, rows = visible_kernel(residual, kernel, left, top)
+    # Count finite pixels with an integer reduction. For a complete
+    # unmasked window, the kernel prefix already holds the ordered sums.
+    if length(cols) == JOINT_FAST_WIDTH && length(rows) == JOINT_FAST_WIDTH &&
+       size(kernel) == (JOINT_FAST_WIDTH, JOINT_FAST_WIDTH)
+        visible = 0
+        @inbounds for y in 1:JOINT_FAST_WIDTH
+            @simd for x in 1:JOINT_FAST_WIDTH
+                visible += isfinite(residual[left+x, top+y])
+            end
+        end
+        if visible == length(kernel)
+            sumk, squares = fit.kernels[px, py].prefix[end]
+            norm2 = squares - sumk*sumk/n
+            return JointWindow(index, px, py, left, top, cols, rows, sumk, norm2,
+                               false, fit.compact_joint)
+        end
+    end
     sumk = squares = 0.0
     visible = 0
     @inbounds for y in rows, x in cols

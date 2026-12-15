@@ -478,8 +478,10 @@ intensity cutoff.
 During position refinement, all trial windows fit inside the starting
 window plus one pixel on each side. HGCM checks this larger region once
 per flash and pass. If all pixels are inside the image and finite, it can
-reuse the stored template sums for each trial. If any pixel is missing,
-the solver checks each trial separately.
+reuse the stored template sums for each trial. In this case, HGCM
+checks the distance to neighboring flashes only when the trial would
+improve the score. It still rejects any move that fails the distance
+check. If any pixel is missing, the solver checks each trial separately.
 
 HGCM rebuilds the cache for each new amplitude solve, including after
 position changes, pruning or accepted pair splits. Each workspace allocates
@@ -507,6 +509,31 @@ Both fitted amplitudes must reach `min_amplitude`. The pair must meet `min_separ
 respect the separation from other fitted centers. HGCM reports an accepted pair as two detections.
 In `:joint_profile` mode, it solves the group's amplitudes again after accepting any splits.
 [Pair fitting code](../src/flash_split.jl)
+
+### How the optimized pair test uses the template boxes
+
+With `joint_solver=:optimized` and a calibration that passes the
+[zero-weight check](#skip-multiplications-by-zero), HGCM uses the same
+10 × 10 boxes for the pair test. For each proposed center it sums the
+template weights, their squares and their products with the measured
+signal inside that template's box. It skips masked pixels and clips
+each box to the comparison patch.
+
+Only the part where both boxes overlap can contribute to the product
+of the two templates. For example, if the boxes are three pixels apart
+along one axis and aligned along the other, at most 7 × 10 pixels
+contribute. The shared background still couples the two amplitudes.
+For templates $K_1$ and $K_2$ with visible sums $S_1$ and $S_2$, the
+cross term after background subtraction is
+
+$$
+\sum_{p\,\text{in both boxes and visible}} K_1(p)K_2(p)
+- \frac{S_1 S_2}{M}.
+$$
+
+Here $M$ still counts **all visible pixels in the original patch**.
+The background estimate and the split cutoff use that same count,
+even if the two boxes have no pixels in common.
 
 ## Calibrate and validate the fit
 

@@ -107,9 +107,15 @@ function refine_joint_positions!(residual, owners, peaks, members, fit, total, n
         step = max(1, grid_size(fit)÷2)
         while step > 0
             for (x, y) in trial_positions(qx, qy, step)
-                joint_center_allowed(owners, members, peaks, fit, x, y) || continue
+                # A clean halo guarantees that all trials are inside the
+                # image. Only a winning score needs a neighbor search.
+                if clean
+                    members[anchor(x, fit), anchor(y, fit)] || continue
+                else
+                    joint_center_allowed(owners, members, peaks, fit, x, y) || continue
+                end
                 trial_a, trial_gain, trial_sum = score_joint_trial(clean, residual, fit, x, y, total, n)
-                if trial_gain > gain
+                if trial_gain > gain && (!clean || is_separated(owners, peaks, fit, x, y))
                     qx, qy, a, gain, sumk = x, y, trial_a, trial_gain, trial_sum
                 end
             end
