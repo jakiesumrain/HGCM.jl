@@ -711,6 +711,11 @@ include("central_recovery.jl")
             for labeling in (:stock, :runs, :tiled)
                 ws = Workspace(; labeling, tiles=4)
                 @test centroid!(Detection[], ws, frame, settings; background=bg) == expected
+                streamed = Detection[]
+                foreach_detection!(ws, frame, settings; background=bg) do hit
+                    push!(streamed, hit)
+                end
+                @test streamed == expected
             end
             buckets = [Detection[], Detection[]]
             foreach_detection_parallel!([h -> push!(v,h) for v in buckets],

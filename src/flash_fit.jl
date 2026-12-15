@@ -89,6 +89,8 @@ always use the final cutoff.
 The fit keeps at most one center per nearest detector pixel.
 `passes` bounds the rounds of finding residual peaks and refitting their
 neighbors in `:profile`, or refining positions in `:joint_profile`.
+All profile fits automatically mask above-threshold pixels belonging to
+other connected groups. This also applies to the optional pair test.
 Pixels at or above `saturation` in the supplied image are masked.
 `subpixels` sets the number of grid subdivisions per pixel on each axis.
 The fit prepares `subpixels^2` shifted kernels.

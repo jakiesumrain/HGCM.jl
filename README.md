@@ -252,10 +252,11 @@ Supply a `FlashFit` for the default profile fitter. Build an odd-sized
 isolated flashes. Center the profile on its middle pixel and include the
 flash tails. Use the same detector settings as in the frames to be processed.
 
-All profile fitters exclude above-threshold pixels from other connected
-groups in the fitting window. Pixels at or below the threshold remain
-available unless masked by saturation. Faint tails can still bias a fit.
-This changes the fixed fitter with or without the pair test. See the
+**Neighboring-group masking is on by default.** All profile fitters
+automatically exclude above-threshold pixels from other connected groups
+in the fitting window, with or without the pair test. Pixels at or below
+the threshold remain available unless saturated. Faint tails can still
+bias a fit. See the
 [paired replay and latency measurements](docs/live-processing.md#neighboring-group-masking).
 
 ### Process recorded frames

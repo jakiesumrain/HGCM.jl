@@ -222,7 +222,10 @@ together when comparing processing time with the frame interval.
 
 ### Neighboring-group masking
 
-The fixed fitter now excludes bright pixels from other connected groups.
+Neighboring-group masking is on by default for `centroid!`,
+`foreach_detection!` and `foreach_detection_parallel!`. All profile
+fitters exclude above-threshold pixels from other connected groups.
+No change to the live settings or pBASEX accumulators is needed.
 The area test still runs first. In the guide, two groups of 21 pixels each
 enter the fit because the example sets the overlap threshold to 2. At 8 px
 separation, the 100 ADU flash moved from 8.50 to 8.00 px with the mask.
