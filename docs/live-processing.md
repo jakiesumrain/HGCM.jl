@@ -12,6 +12,23 @@ calls run in serial detection order. Keep the frame and workspace unchanged
 inside the callback. If the callback throws, the call stops and the consumer
 may already contain earlier detections from that frame.
 
+## Consume detections as they are finalized
+
+Use `foreach_detection!` to pass each detection directly to a consumer
+without collecting a frame-wide vector.
+
+```julia
+spot_count = Ref(0)
+foreach_detection!(workspace, frame, settings) do hit
+    spot_count[] += 1
+end
+spot_count[]  # 1
+```
+
+The callback runs synchronously and serially, in the same order as
+`centroid!`, including with `labeling=:tiled`. A frame with no detections
+makes no callback calls. `foreach_detection!` returns `nothing`.
+
 ## Accumulate a pBASEX spectrum per frame
 
 Use a PBASEX revision with `CentroidSpectrumAccumulator`.
@@ -45,7 +62,7 @@ To start the fit from a full gradient scan, set `overlap_method=:joint_profile`
 in `Settings`. These options can be enabled independently. The callback and
 accumulator calls are the same for either initial fit and pair-test setting.
 Include the selected fitting mode in live latency measurements.
-[Profile-fitting options](../README.md#choose-the-initial-fit-and-optional-pair-test)
+[Profile-fitting options](centroiding.md#choose-the-initial-fit-and-optional-pair-test)
 
 Run the following for every frame using the same geometry and your chosen
 HGCM `settings`. For fixed correction, load a dark image once before acquisition
@@ -164,7 +181,7 @@ baseline. Test changes on recorded frames before acquisition.
 | Configuration | `centroid!` | `foreach_detection!` | `foreach_detection_parallel!` |
 | --- | --- | --- | --- |
 | Fixed profile | Yes | Yes | Yes |
-| [Experimental adaptive profile](../README.md#experimental-adaptive-width-fit) | Yes | Yes | Yes |
+| [Experimental adaptive profile](experimental-centroiding.md#experimental-adaptive-width-fit) | Yes | Yes | Yes |
 | Experimental central recovery with either fitter | Yes | No | No |
 
 For adaptive widths, pass the adaptive `settings` from the README to the
@@ -189,7 +206,7 @@ result = fit(hits)
 For a fixed dark map, use `background=dark` instead of estimating a scalar.
 Only send the final merged list to pBASEX. Counting the first pass as well
 would duplicate detections. Validate the
-[central signal](../README.md#check-for-missing-or-displaced-flashes)
+[central signal](experimental-centroiding.md#check-for-missing-or-displaced-flashes)
 before using these spectra for quantitative yields.
 
 ### Example latency on recorded frames
