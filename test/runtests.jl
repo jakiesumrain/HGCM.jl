@@ -111,6 +111,15 @@ end
             split_min_rms_gain=4, joint_solver=:optimized))
     @test isequal(centroid!(Detection[], workspace, pair, optimized; background=60), hits)
     @test length(workspace.joint_windows) == 2
+    gram = Settings(threshold=15, min_area=2, overlap_area=9,
+        overlap_method=:joint_profile, flash_fit=FlashFit(profile; min_amplitude=46,
+            split_min_rms_gain=4, joint_solver=:gram))
+    result = centroid!(Detection[], workspace, pair, gram; background=60)
+    @test workspace.joint_windows isa HGCM.JointGram
+    @test [(h.x,h.y,h.area,h.method) for h in result] == [(h.x,h.y,h.area,h.method) for h in hits]
+    @test getproperty.(result, :weight) ≈ getproperty.(hits, :weight) rtol=1e-12
+    @test isequal(centroid!(Detection[], workspace, pair, optimized; background=60), hits)
+    @test workspace.joint_windows isa Vector{HGCM.JointWindow}
 end
 
 @testset "Joint amplitude cache follows positions, masks and calibration" begin
@@ -146,6 +155,114 @@ end
                 centroid!(Detection[], workspace, image, s; background=60)
             end
             @test isequal(detect(:optimized), detect(:reference))
+            gram, ref = detect(:gram), detect(:reference)
+            @test [(h.x,h.y,h.area,h.method) for h in gram] == [(h.x,h.y,h.area,h.method) for h in ref]
+            @test getproperty.(gram, :weight) ≈ getproperty.(ref, :weight) rtol=1e-11
+        end
+    end
+end
+
+@testset "Gram correlations use the calibrated grid and detector orientation" begin
+    # A nonsymmetric rectangle exposes reversed offsets and transposed axes.
+    profile = [Float64(x*x + x*y + y) for x in 1:3, y in 1:5]
+    for solver in (:reference, :optimized)
+        fit = FlashFit(profile; min_amplitude=5, joint_solver=solver)
+        @test all(k -> k.correlations === nothing, fit.kernels)
+    end
+    for grid in (1, 2, 3, 4, 8)
+        fit = FlashFit(profile; min_amplitude=5, subpixels=grid, joint_solver=:gram)
+        kernels = fit.kernels
+        w, h = size(kernels[1].pixels)
+        @test all(k -> size(k.correlations) == (2w-1, 2h-1, grid^2), kernels)
+        # Check every phase pair and displacement on the odd grid, plus
+        # extreme phases on the other grids. Accumulate in detector order.
+        indices = grid == 3 ? eachindex(kernels) : unique([1,grid,grid^2])
+        for i in indices, j in indices, dy in 1-h:h-1, dx in 1-w:w-1
+            a, b = kernels[i], kernels[j]
+            expected = 0.0
+            for y in 1:h, x in 1:w
+                checkbounds(Bool, b.pixels, x-dx, y-dy) || continue
+                expected += a.pixels[x,y]*b.pixels[x-dx,y-dy]
+            end
+            @test a.correlations[w+dx,h+dy,j] === expected
+        end
+    end
+end
+
+@testset "Gram lookup falls back for masks, cropped windows and costly tables" begin
+    for (grid, side) in ((10, 11), (1, 131))
+        fit = FlashFit(ones(side, side); min_amplitude=5, subpixels=grid, joint_solver=:gram)
+        @test all(k -> k.correlations === nothing, fit.kernels)
+    end
+    for grid in (4, 10)
+        fit = FlashFit(ones(11,11); min_amplitude=5, subpixels=grid, joint_solver=:gram)
+        for (x, masked) in ((10,false), (1,false), (10,true), (24,false))
+            r = zeros(32, 24)
+            masked && (r[11,10] = NaN)
+            a, b = [HGCM.gram_site(r, fit, HGCM.FittedFlash(grid*u+1,grid*10-1,5.0),
+                                   count(isfinite, r), i) for (i,u) in enumerate((10,x))]
+            @test (a.phase_index == 0) == masked
+            @test (b.phase_index == 0) == (masked || x == 1)
+            for (u,v) in ((a,b), (b,a))
+                table = u.phase_index == 0 ? nothing : fit.kernels[u.phase_index].correlations
+                @test HGCM.gram_overlap(r, fit, u, v, table) === HGCM.direct_gram_overlap(r, fit, u, v)
+            end
+        end
+    end
+end
+
+@testset "Sparse Gram rows follow motion, masks and ownership" begin
+    workspace = Workspace()
+    for (radius, grid) in ((5, 4), (3, 1), (7, 3))
+        profile = zeros(2radius+1, 11)
+        profile[2:end-1, 2:10] .= [exp(-(x^2+y^2)/6) for x in 1-radius:radius-1, y in -4:4]
+        fit = FlashFit(profile; min_amplitude=5, subpixels=grid, joint_solver=:gram)
+        for masked in (false, true)
+            g = HGCM.begin_gram_group!(workspace)
+            data = [8 + sin(x-y) + 55exp(-((x-12)^2+(y-8)^2)/6) +
+                    90exp(-((x-15)^2+(y-9)^2)/7) for x in 1:44, y in 1:18]
+            masked && (data[11:14, 4:11] .= NaN)
+            # Exercise a stationary site next to a moved site, a subpixel
+            # shift, a pruned slot, its reuse and a new split candidate.
+            for (x, shift, present, count) in ((12,0,true,4), (12,1,true,4), (26,0,true,4),
+                                               (26,0,false,4), (26,0,true,5), (12,0,true,3))
+                peaks = [HGCM.FittedFlash(grid*u+dx, grid*v, a) for (u,v,dx,a) in
+                         ((x,8,shift,20.), (15,9,0,35.), (1,1,0,7.), (41,15,0,25.), (29,9,0,12.))]
+                resize!(peaks, count)
+                owners = zeros(Int, size(data))
+                for (i, p) in enumerate(peaks)
+                    i == 1 && !present && continue
+                    owners[HGCM.anchor(p.qx,fit), HGCM.anchor(p.qy,fit)] = i
+                end
+                total, n = HGCM.joint_residual_stats(data)
+                r, expected = copy(data), copy(data)
+                reference = copy(peaks)
+                old = HGCM.fit_joint_amplitudes!(expected, owners, reference, fit, total, n, nothing)
+                new = HGCM.fit_joint_amplitudes!(r, owners, peaks, fit, total, n, g)
+                @test new ≈ old rtol=1e-12
+                @test getproperty.(peaks, :amplitude) ≈ getproperty.(reference, :amplitude) atol=1e-10
+                @test isnan.(r) == isnan.(data)
+                @test r[isfinite.(data)] ≈ expected[isfinite.(data)] rtol=1e-12
+                @test g.active == collect((present ? 1 : 2):count)
+                # Form each column independently on the full detector.
+                columns = [zeros(size(data)) for _ in peaks]
+                for i in g.active
+                    p = peaks[i]
+                    HGCM.update_residual!(columns[i], fit, HGCM.FittedFlash(p.qx,p.qy,1.), 1)
+                    columns[i][isnan.(data)] .= 0
+                end
+                for i in g.active
+                    row = g.rows[i]
+                    @test allunique(e.neighbor for e in row)
+                    @test all(e.neighbor in g.active && e.neighbor != i for e in row)
+                    for j in g.active
+                        i == j && continue
+                        idx = findfirst(e -> e.neighbor == j, row)
+                        value = isnothing(idx) ? 0.0 : row[idx].product
+                        @test value ≈ sum(columns[i].*columns[j]) rtol=1e-13
+                    end
+                end
+            end
         end
     end
 end
@@ -856,6 +973,17 @@ end
             buffers = [w.joint_windows for w in parallel.workers if w.joint_windows !== nothing]
             @test length(buffers) >= 2
             @test allunique(objectid.(buffers))
+            gram = Settings(threshold=12, min_area=2, overlap_area=8, overlap_method=method,
+                flash_fit=FlashFit(profile; min_amplitude=28, joint_solver=:gram))
+            serial = centroid!(Detection[], ws, frame, gram; background=dark)
+            for _ in 1:2
+                foreach(empty!, outputs)
+                foreach_detection_parallel!(emitters, parallel, frame, gram; background=dark)
+                @test isequal(vcat(outputs...), serial)
+            end
+            graphs = [w.joint_windows for w in parallel.workers if w.joint_windows isa HGCM.JointGram]
+            @test length(graphs) >= 2
+            @test allunique(objectid.(graphs))
         end
     end
     @test frame == original && dark == offsets

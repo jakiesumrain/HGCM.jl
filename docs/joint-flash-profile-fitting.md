@@ -458,6 +458,93 @@ before it calculates the second amplitude. This keeps the same sequence
 of decisions as the reference solver. Reading windows together does
 not enable the one-versus-two flash test.
 
+### Experimental sparse Gram solver
+
+Select `joint_solver=:gram` in `FlashFit` and `overlap_method=:joint_profile`
+in `Settings`. The default joint solver remains `:reference`.
+The sparse solver changes the fixed-position amplitude calculation.
+It uses the optimized position search, the same pruning rule and the
+same optional one-versus-two test.
+
+Suppose the amplitudes change many times before the centers move.
+The overlap of two templates stays the same throughout these sweeps.
+HGCM needs only one coefficient for the visible part of their intersection.
+For residual $R$, define
+
+$$
+G_{ij}=\sum_p K_i(p)K_j(p),\qquad
+P_i=\sum_p K_i(p)R(p),\qquad T=\sum_p R(p).
+$$
+
+The solver starts each solve with the actual residual, which already
+includes the effect of the starting amplitudes. It uses the same
+nonnegative amplitude formula as above. When amplitude $a_i$ changes
+by $\Delta a_i$, the updates are
+
+$$
+P_j \gets P_j-\Delta a_i G_{ij},\qquad
+T \gets T-\Delta a_i S_i .
+$$
+
+Each row stores only nonzero interactions with other flashes. The
+diagonal follows from $G_{ii}=D_i+S_i^2/n$ for a usable window. A
+distant flash can have $G_{ij}=0$ and still see a different background
+through $T$. This scalar supplies the dense correction $-S_i S_j/n$
+without storing a dense matrix.
+
+HGCM locates neighboring templates in spatial bins. It stores each
+overlap in both rows. Moving a center
+invalidates its incident edges. Pruning removes the corresponding
+interactions. Each new group starts with an empty graph, so a change
+of mask or calibration cannot reuse an old coefficient.
+
+After the last sweep HGCM subtracts each flash's net change from the
+residual image once. The position search and pruning then see that
+updated image. The candidate order, tolerance and 32-sweep limit stay
+the same. Each worker allocates its own graph on first use. In a group
+where every template touches every other template, the number of stored
+interactions can grow quadratically. Short solves can cost more to set
+up than they save.
+
+**Rounding can change the result.** Accumulating changes to $P_j$ and
+applying one net residual update can round differently from updating
+each pixel after every amplitude change. A near tie or a threshold
+decision can therefore change a detection. Use the pixel solvers for
+exact comparisons. [Sparse solver code](../src/joint_gram.jl)
+
+#### Reuse template overlaps across frames
+
+Two fully visible templates with no masked samples have the same overlap
+wherever they lie on the detector, provided their subpixel phases and
+relative displacement stay the same. For example, moving both flashes
+three pixels to the right leaves their coefficient unchanged.
+
+When you construct a `FlashFit` with `joint_solver=:gram`, HGCM prepares
+the following cross-correlations from the shifted calibration templates.
+Here $(d_x,d_y)$ is the integer origin of the second kernel minus that
+of the first. Each phase $\phi$ specifies both subpixel offsets.
+
+$$
+C_{\phi_i,\phi_j}(d_x,d_y) =
+\sum_{x,y} K_{\phi_i}(x,y) K_{\phi_j}(x-d_x,y-d_y).
+$$
+
+The solver reads $G_{ij}$ from this table for complete, unmasked
+supports. It sums the products directly for cropped windows or masks
+in the support, including saturation and neighboring groups. A mask
+in verified zero padding cannot affect a product. Both paths add the
+products in the same order. The table does not store the background
+correction or any frame data.
+
+Reuse one calibration across frames and workers. With `subpixels=s`
+and padded kernel dimensions $w$ and $h$, the table holds
+$(2w-1)(2h-1)s^4$ double-precision values. An 11 × 11 profile produces
+13 × 13 kernels. The table uses 1.22 MiB at `s=4` and 19.53 MiB at
+`s=8`. HGCM skips the table if its values would exceed 32 MiB or the
+full calculation before symmetry would require more than $2^{28}$
+products. Direct calculation then handles all pairs. Other solvers
+skip table preparation entirely.
+
 ### Skip multiplications by zero
 
 An 11 × 11 measured profile can have a ring of zeros around its edge.
@@ -611,7 +698,7 @@ Measure recall, false detections, count bias, and position error by separation a
 | `saturation` | Masks pixels at or above the supplied value during profile fitting. Default is `Inf`. Group labeling still uses the supplied image. |
 | `overlap_area` | Selects which groups enter overlap handling. |
 | `overlap_method` | Chooses the initial fit. Default is `:profile`. |
-| `joint_solver` | Selects the amplitude solver for `:joint_profile` only. Default is `:reference`. Use `:optimized` to reuse template statistics. |
+| `joint_solver` | Selects the amplitude solver for `:joint_profile` only. Default is `:reference`. Use `:optimized` to reuse template statistics or `:gram` for experimental sparse updates. |
 | `merge_radius` | Merges gradient candidates in `:gradient` and `:joint_profile`. Default is 1.5 pixels. |
 | `split_min_rms_gain` | Sets the minimum score for the optional pair test after either profile fit. Default is `Inf`, which skips the test. |
 

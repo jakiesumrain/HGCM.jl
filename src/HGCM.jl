@@ -81,7 +81,7 @@ mutable struct Workspace
     candidate_grid::CandidateGrid
     flash_fit_workspace::FlashFitWorkspace
     extra_histograms::Vector{Vector{Int}}
-    joint_windows::Union{Nothing,Vector{JointWindow}}
+    joint_windows::Union{Nothing,Vector{JointWindow},JointGram}
 end
 
 Workspace(visited, queue, candidates, histogram) = Workspace(visited, queue, candidates, histogram, nothing)
