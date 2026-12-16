@@ -110,7 +110,9 @@ For `:joint_profile`, `joint_solver=:optimized` caches fixed-position template
 statistics during amplitude sweeps. Experimental `:gram` uses sparse
 template interactions and can change rounding. Experimental `:active`
 also screens small projected steps in large solves. It can change fitted
-weights and detection decisions. The default is `:reference`.
+weights and detection decisions. Experimental `:spatial` uses the same active
+solver with parallel graph construction and split testing on a spatial
+ParallelWorkspace. The default is `:reference`.
 """
 struct FlashFit{N}
     kernels::Matrix{FlashKernel}
@@ -125,6 +127,7 @@ struct FlashFit{N}
     compact_joint::Bool
     gram_joint::Bool
     active_joint::Bool
+    spatial_joint::Bool
     split_min_rms_gain::Float64
 
     function FlashFit(profile::AbstractMatrix{<:Real}; min_amplitude,
@@ -141,8 +144,8 @@ struct FlashFit{N}
         saturation > 0 || throw(ArgumentError("saturation must be positive"))
         subpixels >= 1 || throw(ArgumentError("subpixels must be positive"))
         split_min_rms_gain > 0 || throw(ArgumentError("split_min_rms_gain must be positive"))
-        joint_solver in (:reference, :optimized, :gram, :active) ||
-            throw(ArgumentError("joint_solver must be :reference, :optimized, :gram or :active"))
+        joint_solver in (:reference, :optimized, :gram, :active, :spatial) ||
+            throw(ArgumentError("joint_solver must be :reference, :optimized, :gram, :active or :spatial"))
         n = Int(subpixels)
         offsets = -(n ÷ 2):(n - 1 - n ÷ 2)
         template = Matrix{Float64}(profile ./ peak)
@@ -151,11 +154,12 @@ struct FlashFit{N}
                       Array{FlashTrialPlan}(undef, 0, 0, 0)
         compact = joint_solver !== :reference && compact_joint_kernels(kernels)
         compact && n == 4 && append_joint_trial_weights!(trial_plans)
-        gram = joint_solver in (:gram, :active)
+        active = joint_solver in (:active, :spatial)
+        gram = joint_solver === :gram || active
         gram && prepare_gram_correlations!(kernels)
         return new{n}(kernels, trial_plans, min_amplitude, min_separation, passes,
                       saturation, early_seed_cutoff, gradient_warm_start,
-                      joint_solver === :optimized, compact, gram, joint_solver === :active,
+                      joint_solver === :optimized, compact, gram, active, joint_solver === :spatial,
                       split_min_rms_gain)
     end
 end
@@ -575,7 +579,7 @@ function fit_component!(detections, scratch, image, queue, fit, background;
                               clipped, seed_workers, spatial)
     else
         if fit.gram_joint
-            cache = begin_gram_group!(joint)
+            cache = begin_gram_group!(joint, fit.spatial_joint && spatial ? seed_workers : 1)
         elseif fit.optimized_joint
             if !(joint.joint_windows isa Vector{JointWindow})
                 joint.joint_windows = JointWindow[]
@@ -587,7 +591,10 @@ function fit_component!(detections, scratch, image, queue, fit, background;
     end
     if adaptive === nothing && isfinite(fit.split_min_rms_gain) && !isempty(peaks)
         original_count = length(peaks)
-        if cache !== nothing
+        if cache isa JointGram && cache.workers > 1 && length(cache.active) >= MIN_SPATIAL_JOBS
+            spatial_splits!(scratch.refinement, cache.active, residual, owners, peaks, members,
+                            fit, cache.workers)
+        elseif cache !== nothing
             split_flashes!(residual, owners, peaks, members, fit, compact_split_score)
         else
             split_flashes!(residual, owners, peaks, members, fit)

@@ -220,24 +220,33 @@ function try_flash_split(residual, owners, peaks, members, fit, peak, score=spli
            (first, second) : (second, first)
 end
 
+@inline function split_one!(residual, owners, peaks, members, fit, score::F, i, slot) where {F}
+    peak = peaks[i]
+    peak.amplitude > 0 || return nothing
+    owners[anchor(peak.qx, fit), anchor(peak.qy, fit)] = 0
+    update_residual!(residual, fit, peak, 1)
+    pair = try_flash_split(residual, owners, peaks, members, fit, peak, score)
+    if pair !== nothing
+        peak, added = pair
+        peaks[i] = peak
+        if slot === nothing
+            push!(peaks, added)
+        else
+            peaks[slot] = added
+        end
+        owners[anchor(added.qx, fit), anchor(added.qy, fit)] = slot === nothing ? length(peaks) : slot
+        update_residual!(residual, fit, added, -1)
+    end
+    owners[anchor(peak.qx, fit), anchor(peak.qy, fit)] = i
+    update_residual!(residual, fit, peak, -1)
+    return nothing
+end
+
 function split_flashes!(residual, owners, peaks, members, fit, score::F=split_score) where {F}
     # Make one proposal per original detection. Newly added flashes are
     # neighbors for subsequent proposals but are not recursively split.
     for i in eachindex(peaks)
-        peak = peaks[i]
-        peak.amplitude > 0 || continue
-        owners[anchor(peak.qx, fit), anchor(peak.qy, fit)] = 0
-        update_residual!(residual, fit, peak, 1)
-        pair = try_flash_split(residual, owners, peaks, members, fit, peak, score)
-        if pair !== nothing
-            peak, added = pair
-            peaks[i] = peak
-            push!(peaks, added)
-            owners[anchor(added.qx, fit), anchor(added.qy, fit)] = length(peaks)
-            update_residual!(residual, fit, added, -1)
-        end
-        owners[anchor(peak.qx, fit), anchor(peak.qy, fit)] = i
-        update_residual!(residual, fit, peak, -1)
+        split_one!(residual, owners, peaks, members, fit, score, i, nothing)
     end
     return nothing
 end

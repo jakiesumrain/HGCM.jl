@@ -381,6 +381,12 @@ function parallel_frame!(emitters, workspace, image, settings, background)
     parents, components = label_components!(workspace.labels, image, cut, background)
     isempty(parents) && return nothing
     workers = min(length(emitters), length(parents))
+    if workspace.scheduling === :spatial && settings.overlap_method === :joint_profile &&
+       length(emitters) > 1 && threadable(image) && settings.overlap_area <= length(image) &&
+       (settings.flash_fit::FlashFit).spatial_joint
+        return scheduled_profiles!(emitters, workspace, image, settings, cut, background,
+                                   parents, components, workers, settings)
+    end
     if workspace.scheduling !== :static && settings.overlap_method === :profile &&
        length(emitters) > 1 && threadable(image) && settings.overlap_area <= length(image)
         return scheduled_profiles!(emitters, workspace, image, settings, cut, background,
