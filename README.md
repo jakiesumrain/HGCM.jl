@@ -48,5 +48,5 @@ live processing, `ParallelWorkspace()` uses `scheduling=:spatial` by default.
 | [Profile-fitting methods](docs/joint-flash-profile-fitting.md) | Fit equations, gradient seeds, and the one-versus-two test |
 | [Experimental options](docs/experimental-centroiding.md) | Adaptive widths, central recovery, and their limitations |
 | [Live processing](docs/live-processing.md) | Callbacks, pBASEX integration, spatial scheduling, and latency benchmarks |
-| [Interactive undergraduate guide](docs/undergraduate-guide.html) | Download and open in a browser to explore centroiding and spectra offline |
+| [Interactive undergraduate guide](docs/undergraduate-guide.html) | Explore centroiding, follow a [joint fit](docs/undergraduate-guide.html#joint) and compare [Xe scores](docs/undergraduate-guide.html#xeLab) offline |
 | [Xe model experiment](docs/model-experiment.html) | Download the HTML file to compare five methods, explore artificial rings and repeat the Julia checks offline |

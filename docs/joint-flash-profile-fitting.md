@@ -7,6 +7,10 @@ The default `:profile` mode finds candidates on the residual image and refines t
 Select `:joint_profile` to start from a full gradient scan and fit all candidates with a shared background.
 Either mode can run a separate one-versus-two test on the fitted spots.
 
+Use the [eight-pixel example](undergraduate-guide.html#joint) to calculate one sweep by hand.
+The [solver diagrams](undergraduate-guide.html#jointSolvers) show how the shared background connects distant flashes.
+The [Xe model experiment](model-experiment.html#results) compares fitted positions with known impacts.
+
 ## Select the groups to fit
 
 Supply one frame indexed as `image[x, y]` with one-based coordinates.
@@ -298,6 +302,9 @@ See `refine_flash`, `is_separated`, and `update_residual!`. [Julia implementatio
 
 ## Why the fit is joint
 
+Both methods share a residual. This section describes how the default `:profile` method refits accepted flashes.
+The [full gradient scan](#fit-candidates-from-the-full-gradient-scan) starts the separate `:joint_profile` method.
+
 Overlapping flashes contribute to the same pixels. The residual carries the current contributions of all accepted flashes.
 For any accepted flash $j$, HGCM adds back that flash's current contribution before it refits $j$.
 
@@ -345,7 +352,7 @@ a_j=
 $$
 
 This equation gives the same one-amplitude formula as the local fit on that window.
-HGCM uses a bounded sequence of local updates with moving centers, local windows, and amplitude gates.
+The default `:profile` method uses a bounded sequence of local updates with moving centers, local windows, and amplitude gates.
 Each gain uses the constant-only reference error for its own trial window.
 The returned solution depends on the seeds and the number of passes.
 
@@ -414,6 +421,25 @@ Before accepting each flash, it also checks the amplitude above a local backgrou
 This helps reject gradient peaks on broad pedestals.
 The `early_seed_cutoff` and `gradient_warm_start` options apply to the default residual-peak search.
 [Gradient-seeded profile fitting code](../src/flash_joint.jl)
+
+### Follow a joint fit from seeds to hits
+
+1. Collect the gradient candidates. Add seeds for clipped regions when available.
+   Check group membership, pixel ownership and separation. Start each accepted amplitude at zero.
+2. Solve for the amplitudes. During a refinement round, restore each flash in turn.
+   Test eight neighbors at each step size. With four subpixel phases, the steps are ½ and ¼ pixel.
+3. Solve for the amplitudes again. Stop if no center moved or after `passes` rounds.
+4. Check each surviving flash against a local background with its neighbors subtracted.
+   Both the joint and local amplitudes must reach `min_amplitude`.
+   After a removal pass, solve again and repeat the checks until the list is stable.
+5. If you enable the [pair test](#test-one-flash-versus-two), test each original survivor once.
+   After any successful splits, solve for the amplitudes again and repeat the removal checks.
+
+The amplitude solver can adjust many flashes in one group.
+The pair test asks a separate question about one survivor at a time.
+More refinement rounds cannot supply a missing seed.
+The [Xe study](model-experiment.html#methods) used the experimental spatial solver.
+Its “+4” rows also used the pair test.
 
 ### Reuse template statistics
 
