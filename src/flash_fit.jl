@@ -103,7 +103,8 @@ has better gain than the integer seed and passes the separation check.
 It is the minimum square root of the squared-error reduction per visible
 pixel, in the same units as the image. The default `Inf` disables the test.
 For `:joint_profile`, `joint_solver=:optimized` caches fixed-position template
-statistics during amplitude sweeps. The default is `:reference`.
+statistics during amplitude sweeps. Experimental `:gram` uses sparse
+template interactions and can change rounding. The default is `:reference`.
 """
 struct FlashFit{N}
     kernels::Matrix{FlashKernel}
@@ -116,6 +117,7 @@ struct FlashFit{N}
     gradient_warm_start::Bool
     optimized_joint::Bool
     compact_joint::Bool
+    gram_joint::Bool
     split_min_rms_gain::Float64
 
     function FlashFit(profile::AbstractMatrix{<:Real}; min_amplitude,
@@ -132,19 +134,19 @@ struct FlashFit{N}
         saturation > 0 || throw(ArgumentError("saturation must be positive"))
         subpixels >= 1 || throw(ArgumentError("subpixels must be positive"))
         split_min_rms_gain > 0 || throw(ArgumentError("split_min_rms_gain must be positive"))
-        joint_solver in (:reference, :optimized) ||
-            throw(ArgumentError("joint_solver must be :reference or :optimized"))
+        joint_solver in (:reference, :optimized, :gram) ||
+            throw(ArgumentError("joint_solver must be :reference, :optimized or :gram"))
         n = Int(subpixels)
         offsets = -(n ÷ 2):(n - 1 - n ÷ 2)
         template = Matrix{Float64}(profile ./ peak)
         kernels = [FlashKernel(shifted_profile(template, dx / n, dy / n)) for dx in offsets, dy in offsets]
         trial_plans = n == 4 ? [FlashTrialPlan(kernels, x, y, step) for x in offsets, y in offsets, step in 1:2] :
                       Array{FlashTrialPlan}(undef, 0, 0, 0)
-        compact = joint_solver === :optimized && compact_joint_kernels(kernels)
+        compact = joint_solver !== :reference && compact_joint_kernels(kernels)
         compact && n == 4 && append_joint_trial_weights!(trial_plans)
         return new{n}(kernels, trial_plans, min_amplitude, min_separation, passes,
                       saturation, early_seed_cutoff, gradient_warm_start,
-                      joint_solver === :optimized, compact, split_min_rms_gain)
+                      joint_solver === :optimized, compact, joint_solver === :gram, split_min_rms_gain)
     end
 end
 
@@ -172,6 +174,7 @@ end
 
 include("spatial_refinement.jl")
 include("joint_cache.jl")
+include("joint_gram.jl")
 
 struct FlashFitWorkspace
     residual::Vector{Float64}
@@ -561,11 +564,13 @@ function fit_component!(detections, scratch, image, queue, fit, background;
         fit_residual_flashes!(residual, owners, peaks, fit, scratch, queue, points, origin,
                               clipped, seed_workers, spatial)
     else
-        if fit.optimized_joint
-            if joint.joint_windows === nothing
+        if fit.gram_joint
+            cache = begin_gram_group!(joint)
+        elseif fit.optimized_joint
+            if !(joint.joint_windows isa Vector{JointWindow})
                 joint.joint_windows = JointWindow[]
             end
-            cache = joint.joint_windows
+            cache = joint.joint_windows::Vector{JointWindow}
         end
         fit_gradient_flashes!(residual, owners, peaks, members, fit, scratch,
                               queue, points, origin, joint.candidates, clipped, cache)

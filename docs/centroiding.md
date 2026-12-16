@@ -189,6 +189,13 @@ The solver setting has no effect on `:profile`. The optimized solver is
 most useful for crowded groups that need many sweeps. See
 [how the cache works](joint-flash-profile-fitting.md#reuse-template-statistics).
 
+For an experimental sparse amplitude solve, change the example to
+`joint_solver=:gram`. This can save time when the fit revisits many
+overlapping flashes. It uses extra per-worker memory and changes how
+floating-point values round. Use `:reference` or `:optimized` when
+exact reproduction matters. See the
+[sparse Gram solver](joint-flash-profile-fitting.md#experimental-sparse-gram-solver).
+
 The following example adds the pair test to the default residual-peak fitter.
 
 ```julia
