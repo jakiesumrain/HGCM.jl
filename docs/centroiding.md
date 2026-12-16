@@ -198,6 +198,12 @@ updates can change rounding. Use `:reference` or `:optimized` when
 exact reproduction matters. See the
 [sparse Gram solver](joint-flash-profile-fitting.md#experimental-sparse-gram-solver).
 
+The experimental `joint_solver=:active` uses the Gram solver and skips
+small amplitude updates in large groups. It can change fitted weights,
+positions and acceptance decisions. It needs no extra calibration. See
+[active-set amplitude updates](joint-flash-profile-fitting.md#experimental-active-set-amplitude-updates)
+before comparing results.
+
 The following example adds the pair test to the default residual-peak fitter.
 
 ```julia
