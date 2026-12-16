@@ -130,15 +130,21 @@ same measured profile, frame background estimates, and grouping settings.
 
 ### Compare the cutoff on measured frames
 
+The original PicassoSR comparison missed a batch. A replay with the
+historical backgrounds reproduced the archived total, central count and
+every spectral bin exactly when it omitted frames 126–251 (zero-based).
+The original localization file was unavailable for direct inspection.
+Use the [complete comparison](#validate-the-joint-solver) for central yields.
+
 Keep the profile, 2-pixel separation, and grouping settings fixed. With
 fitter revision `652ce1a`, the 60 ADU cutoff brought the central counts and
 the low-energy spectrum closer to PicassoSR.
 
 | Method | Total detections | Within 100 px of center | Median at 0.5–3 eV | Xe 4d dip |
 | --- | ---: | ---: | ---: | ---: |
-| PicassoSR | 397,104 | 124,880 | 28.3% | 20.5% |
-| Joint fit, 50 ADU | 539,449 | 203,678 | 77.1% | 21.0% |
-| Joint fit, 60 ADU | 496,814 | 167,396 | 54.9% | 20.6% |
+| Archived PicassoSR (374 frames inferred) | 397,104 | 124,880 | 28.3% | 20.5% |
+| Profile fit, 50 ADU (500 frames) | 539,449 | 203,678 | 77.1% | 21.0% |
+| Profile fit, 60 ADU (500 frames) | 496,814 | 167,396 | 54.9% | 20.6% |
 
 All spectra use Hansen–Law inversion with all four quadrants and symmetry
 averaging across both axes. The intensity percentages use each spectrum's
@@ -181,8 +187,7 @@ already in memory, with four Julia threads and eight labeling strips.
 | `split_min_rms_gain=4.0` | 516,047 | 25.2 ms/frame | 64.3% |
 
 Both spectra use Hansen–Law inversion with all four quadrants and symmetry
-averaging across both axes. The archived PicassoSR spectrum gives 28.3% in
-the same band. Each spectrum uses its own taller Xe 4d peak as the intensity
+averaging across both axes. Each spectrum uses its own taller Xe 4d peak as the intensity
 reference. The extra detections and low-energy signal measure the effect of
 the pair test on this run. Use known overlaps to assess its detection accuracy.
 
@@ -190,3 +195,51 @@ See the [`1705_1ms_ele` overlap-area sweep](parameter-selection.md#profile-fitti
 for how the minimum group size affected the Xe 4d doublet with the early seed cutoff.
 
 [Fit equations and implementation](joint-flash-profile-fitting.md)
+
+### Validate the joint solver
+
+At `4d68731`, we compared `:profile` and `:joint_profile` on two complete
+recordings. We used the frame median, a 28 ADU threshold, a 2-pixel minimum,
+the measured template for each recording, a 60 ADU minimum amplitude,
+2-pixel separation and `early_seed_cutoff=true`. The pair test was off
+unless marked **+4** (`split_min_rms_gain=4.0`). Gradient warm start was off.
+
+| Method | 187p75_ele hits | Within 100 px | Median at 0.5–3 eV | 1705_1ms_ele Xe 4d widths (eV) | Xe 4d dip on 1705 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| PicassoSR | 511,188 | 164,029 | 31.7% | 0.819 / 0.866 | 2.58% |
+| Profile | 454,461 | 131,154 | 37.4% | 0.775 / 0.847 | 3.94% |
+| Profile +4 | 514,618 | 185,698 | 63.3% | 0.770 / 0.854 | 5.40% |
+| Joint | 566,875 | 244,888 | 175.8% | 0.787 / 0.839 | 3.84% |
+| Joint +4 | 620,957 | 296,132 | 236.1% | 0.785 / 0.846 | 3.95% |
+
+We used all 500 frames of `187p75_ele` with `overlap_area=200`. A PicassoSR
+MLE replay (5-pixel box, minimum net gradient 300) skipped one candidate
+that caused division by zero in frame 181. For `1705_1ms_ele` we used all
+2,763 frames, `overlap_area=60` and the saved PicassoSR result. We used
+four-quadrant Hansen–Law inversion with both axes averaged only for
+`187p75_ele`. Widths are at half height above a local linear baseline.
+The dip is the minimum from 24 to 24.7 eV. Percentages use the taller
+Xe 4d peak of each spectrum.
+
+The original 320-patch injection test used the same measured template to generate
+and fit flashes. With `overlap_area=2` and `early_seed_cutoff=false`,
+profile +4 matched 464 of 640 flashes (F1 0.697), joint +4 matched 435 (0.674)
+and PicassoSR matched 280 (0.570). The paired 95% bootstrap interval for
+joint +4 minus profile +4 was −0.062 to +0.016. At the experimental area
+thresholds neither HGCM method resolved both flashes in any isolated pair
+on these small patches. Test the group size distribution as well as the fit.
+
+In larger simulations with the dense recording settings, we placed flashes
+at random within a disk of radius 30 pixels on a flat, noisy background.
+Across 40 scenes at 120 flashes each, joint +4 achieved F1 0.533 versus
+0.504 for profile +4. At 240 flashes each the ranking reversed (0.430
+versus 0.466). In a separate control, a broad Gaussian background without
+flashes produced 1,612 false detections in 40 scenes for each HGCM setting.
+All came from groups below 200 pixels that bypassed the fitter.
+
+Keep `:profile` as the starting point. The additional joint detections in
+the dense center have no independent truth labels. The reference and spatial
+joint solvers produced identical positions, areas and per-frame pBASEX spectra
+in both recordings. Small fitted weight differences remained. On four threads
+the spatial solver took a median 26.6 ms per dense frame through pBASEX
+(41.4 ms with +4), above a 10 ms acquisition interval.

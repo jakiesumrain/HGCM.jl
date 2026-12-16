@@ -595,6 +595,55 @@ also changes rounding. Small changes can influence the next position
 search or a cutoff decision. Compare against `:gram` on your own data
 before using this mode for spectra. [Active solver code](../src/joint_active.jl)
 
+### Experimental spatial joint solver
+
+Select `joint_solver=:spatial` in `FlashFit` and
+`overlap_method=:joint_profile` in `Settings`. This is an experimental
+parallel implementation of `:active`. It has the same numerical limitations
+relative to `:gram`. The default joint solver remains `:reference`.
+
+A spatial parallel workspace gives the largest connected groups to free
+workers first. Each group has its own background, pixel buffer and list
+of candidate centers. Inside a group, helpers share two operations.
+
+1. **Build the sparse matrix.** With at least 128 candidate slots, workers
+   calculate the template windows and projections for retained candidates.
+   After the spatial bins are ready, each worker fills its own rows. For two
+   overlapping templates, one worker can calculate $G_{ij}$ while another
+   calculates $G_{ji}$. This repeats a product but avoids two workers writing
+   the same row. Each neighbor occurs once per row. A change to amplitude
+   $i$ therefore updates any one neighboring projection only once.
+2. **Test hidden pairs.** With a finite split cutoff and at least 32 retained
+   candidates, HGCM schedules proposals by the detector pixels they can touch.
+   Each trial can move up to two pixels. The protected region includes the
+   full patch, both new profiles and the search for nearby centers. Proposals
+   that touch a common tile run in the original order. Independent proposals
+   can run together. Each has a reserved output slot. HGCM removes unused
+   slots in proposal order and fixes the owner indices before refitting.
+
+The amplitude sweeps and the position search keep the original candidate
+order. To see why, let $s_i$ be the sum of template $i$ on visible pixels
+and $N$ the number of visible pixels. Eliminating the shared background
+changes the interaction between templates to
+
+$$
+G^{\mathrm{centered}}_{ij} = G_{ij} - \frac{s_i s_j}{N}.
+$$
+
+Even when the two templates share no pixels, the second term can be
+nonzero. Changing one amplitude changes the background used to score
+the next. A single background snapshot for a whole round can therefore
+change a cutoff decision.
+
+Serial calls, non-strided inputs, one worker and other schedules use the
+ordinary active solver within each group. Smaller jobs skip the associated
+parallel stage. The thresholds control scheduling only. They do not change
+the minimum spot area or the split cutoff. Dense groups with many dependent
+proposals can still take longer than the interval between frames.
+
+[Joint solver code](../src/joint_spatial.jl) ·
+[Live example](live-processing.md#spatial-scheduling-for-joint-fits)
+
 ### Skip multiplications by zero
 
 An 11 × 11 measured profile can have a ring of zeros around its edge.
@@ -748,7 +797,7 @@ Measure recall, false detections, count bias, and position error by separation a
 | `saturation` | Masks pixels at or above the supplied value during profile fitting. Default is `Inf`. Group labeling still uses the supplied image. |
 | `overlap_area` | Selects which groups enter overlap handling. |
 | `overlap_method` | Chooses the initial fit. Default is `:profile`. |
-| `joint_solver` | Selects the amplitude solver for `:joint_profile` only. Default is `:reference`. Use `:optimized` to reuse template statistics, `:gram` for sparse updates or `:active` for experimental active-set screening. |
+| `joint_solver` | Selects the amplitude solver for `:joint_profile` only. Default is `:reference`. Use `:optimized` to reuse template statistics, `:gram` for sparse updates or `:active` for experimental active-set screening. Use `:spatial` to share work on the active fit. |
 | `merge_radius` | Merges gradient candidates in `:gradient` and `:joint_profile`. Default is 1.5 pixels. |
 | `split_min_rms_gain` | Sets the minimum score for the optional pair test after either profile fit. Default is `Inf`, which skips the test. |
 

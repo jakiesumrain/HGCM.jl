@@ -204,6 +204,12 @@ positions and acceptance decisions. It needs no extra calibration. See
 [active-set amplitude updates](joint-flash-profile-fitting.md#experimental-active-set-amplitude-updates)
 before comparing results.
 
+Use `joint_solver=:spatial` to try the same active-set fit with
+[spatial parallelism](joint-flash-profile-fitting.md#experimental-spatial-joint-solver).
+This requires `overlap_method=:joint_profile` and a multi-worker
+`ParallelWorkspace` with `scheduling=:spatial` to share work within a group.
+The default workspace schedule alone does not select a joint solver.
+
 The following example adds the pair test to the default residual-peak fitter.
 
 ```julia

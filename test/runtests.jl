@@ -276,6 +276,113 @@ end
     end
 end
 
+@testset "Spatial Gram builds preserve the ordered amplitude solve" begin
+    # Include cropped supports, masked overlaps, stationary and moved sites,
+    # retired owners, reoccupied slots and a change of build strategy.
+    for (rx, grid) in ((3, 1), (5, 4), (7, 3))
+        profile = [exp(-(x^2 + y^2)/6) for x in -rx:rx, y in -4:4]
+        fit = FlashFit(profile; min_amplitude=3, joint_solver=:spatial, subpixels=grid)
+        r = [80 + sin(x + 3y) for x in 1:48, y in 1:40]
+        r[12:18, 7:10] .= NaN
+        total, n = HGCM.joint_residual_stats(r)
+        a, b = Workspace(), Workspace()
+        serial = HGCM.begin_gram_group!(a)
+        parallel = HGCM.begin_gram_group!(b, 4)
+        for (len, moved, gap) in ((150, false, 0), (150, true, 7), (150, true, 0),
+                                  (127, false, 2), (128, true, 0), (128, false, 1))
+            owners = zeros(Int, size(r))
+            peaks = HGCM.FittedFlash[]
+            for i in 1:len
+                x, y = 1 + 3 * mod(i-1, 15), 1 + 4 * div(i-1, 15)
+                x += moved && isodd(i)
+                push!(peaks, HGCM.FittedFlash(grid*x, grid*y, Float64(i)))
+                gap > 0 && i % gap == 0 && continue
+                owners[x, y] = i
+            end
+            function solve(g)
+                data, points = copy(r), copy(peaks)
+                t = HGCM.fit_joint_amplitudes!(data, owners, points, fit, total, n, g)
+                return t, data, points
+            end
+            @test isequal(solve(serial), solve(parallel))
+            @test serial.active == parallel.active
+            for i in serial.active
+                @test sort(serial.rows[i]; by=e -> e.neighbor) == sort(parallel.rows[i]; by=e -> e.neighbor)
+            end
+        end
+        @test HGCM.begin_gram_group!(b).workers == 1
+    end
+end
+
+@testset "Spatial split proposals keep temporary owners and compact in order" begin
+    profile = [exp(-(x^2+y^2)/(2 * 1.3^2)) for x in -4:4, y in -4:4]
+    fit = FlashFit(profile; min_amplitude=46, split_min_rms_gain=4, joint_solver=:spatial)
+    residual = zeros(105, 108)
+    members = trues(size(residual))
+    peaks, active = HGCM.FittedFlash[], Int[]
+    owners = zeros(Int, size(residual))
+    for x in 10:16:90, y in 10:16:90
+        # Leave gaps in the owner list. Alternate hidden pairs and singles.
+        push!(peaks, HGCM.FittedFlash(4x, 4y, 0.0))
+        pair = isodd(length(active))
+        peak = HGCM.FittedFlash(4x + (pair ? 3 : 0), 4y, pair ? 185.0 : 145.0)
+        push!(peaks, peak)
+        push!(active, length(peaks))
+        owners[HGCM.anchor(peak.qx,fit), y] = length(peaks)
+        residual[x-4:x+4, y-4:y+4] .+= 145 .* profile
+        pair && (residual[x-2:x+6, y-4:y+4] .+= 90 .* profile)
+        HGCM.update_residual!(residual, fit, peak, -1)
+    end
+    r, o, p = copy(residual), copy(owners), copy(peaks)
+    HGCM.split_flashes!(r, o, p, members, fit, HGCM.compact_split_score)
+    @test length(p) > length(peaks)
+    plan = HGCM.RefinementPlan()
+    for workers in (2, 4, 2)
+        data, ids, points = copy(residual), copy(owners), copy(peaks)
+        HGCM.spatial_splits!(plan, active, data, ids, points, members, fit, workers)
+        @test isequal((data, ids, points), (r, o, p))
+    end
+end
+
+@testset "Spatial joint callbacks match active across schedules and workspace reuse" begin
+    profile = [exp(-(x^2+y^2)/4) for x in -4:4, y in -4:4]
+    frame = zeros(130, 85)
+    frame[4:105, 4:74] .= 12
+    for x in 6:6:102, y in 6:6:72
+        frame[x-4:x+4, y-4:y+4] .+= (100 + mod(x*y, 70)) .* profile
+    end
+    frame[118:126, 10:18] .= 120 .* profile
+    frame[121:122, 80] .= 60
+    frame[35, 35] = 500
+    opts(solver) = Settings(threshold=10, min_area=2, overlap_area=10,
+        overlap_method=:joint_profile, merge_radius=1.1,
+        flash_fit=FlashFit(profile; min_amplitude=30, saturation=180,
+                           split_min_rms_gain=4, joint_solver=solver))
+    spatial, active = opts(:spatial), opts(:active)
+    expected = centroid!(Detection[], Workspace(), frame, active)
+    @test length(expected) > HGCM.MIN_SPATIAL_GRAM
+    @test isequal(centroid!(Detection[], Workspace(), frame, spatial), expected)
+    for schedule in (:static, :spatial), workers in (1, 2, 4)
+        ws = ParallelWorkspace(; workers, tiles=4, scheduling=schedule)
+        out = [Detection[] for _ in 1:workers]
+        sinks = [h -> push!(v, h) for v in out]
+        foreach_detection_parallel!(sinks, ws, frame, active)
+        baseline = deepcopy(out)
+        @test isequal(vcat(out...), expected)
+        for settings in (spatial, active, spatial)
+            foreach(empty!, out)
+            foreach_detection_parallel!(sinks, ws, zero(frame), settings)
+            @test all(isempty, out)
+            foreach_detection_parallel!(sinks, ws, frame, settings)
+            @test isequal(out, baseline)
+        end
+        if schedule == :spatial && workers > 1
+            @test any(w -> w.joint_windows isa HGCM.JointGram &&
+                           w.joint_windows.workers == min(workers, Threads.nthreads()), ws.workers)
+        end
+    end
+end
+
 @testset "Sparse Gram rows follow motion, masks and ownership" begin
     workspace = Workspace()
     for (radius, grid) in ((5, 4), (3, 1), (7, 3))

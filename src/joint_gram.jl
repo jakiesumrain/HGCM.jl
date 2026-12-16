@@ -52,6 +52,7 @@ include("joint_active.jl")
 
 mutable struct JointGram
     built::Int
+    workers::Int
     sites::Vector{GramSite}
     rows::Vector{Vector{GramEdge}}
     heads::Vector{Int}
@@ -63,10 +64,10 @@ mutable struct JointGram
     coordinates::Union{Nothing,Vector{ActiveCoordinate}}
 end
 
-JointGram() = JointGram(0, GramSite[], Vector{GramEdge}[], Int[], Int[], Bool[],
+JointGram() = JointGram(0, 1, GramSite[], Vector{GramEdge}[], Int[], Int[], Bool[],
                         Int[], Float64[], Float64[], nothing)
 
-function begin_gram_group!(workspace)
+function begin_gram_group!(workspace, workers=1)
     cache = workspace.joint_windows
     if !(cache isa JointGram)
         cache = JointGram()
@@ -74,6 +75,7 @@ function begin_gram_group!(workspace)
     end
     # No coefficient can cross a change of mask, component or calibration.
     cache.built = 0
+    cache.workers = workers
     return cache
 end
 
@@ -137,8 +139,7 @@ function gram_projection(residual, fit, site)
     return product
 end
 
-function build_gram!(g, residual, owners, peaks, fit, n)
-    count = length(peaks)
+@inline function prepare_gram!(g, residual, fit, count)
     # A shorter list can invalidate indices in previously retained rows.
     count < g.built && (g.built = 0)
     resize!(g.sites, count)
@@ -155,6 +156,12 @@ function build_gram!(g, residual, owners, peaks, fit, n)
     width, height = size(fit.kernels[1].pixels)
     nx, ny = cld(size(residual, 1), width), cld(size(residual, 2), height)
     fill!(resize!(g.heads, nx*ny), 0)
+    return width, height, nx, ny
+end
+
+function build_gram!(g, residual, owners, peaks, fit, n)
+    count = length(peaks)
+    width, height, nx, ny = prepare_gram!(g, residual, fit, count)
     for (i, peak) in enumerate(peaks)
         g.moved[i] = true
         if owners[anchor(peak.qx, fit), anchor(peak.qy, fit)] != i
@@ -249,7 +256,11 @@ end
 
 function fit_joint_amplitudes!(residual, owners, peaks, fit, total, n, g::JointGram)
     isempty(peaks) && return total
-    build_gram!(g, residual, owners, peaks, fit, n)
+    if g.workers > 1 && length(peaks) >= MIN_SPATIAL_GRAM
+        spatial_gram!(g, residual, owners, peaks, fit, n)
+    else
+        build_gram!(g, residual, owners, peaks, fit, n)
+    end
     if fit.active_joint && length(g.active) >= ACTIVE_MIN_SITES
         total = active_sweeps!(g, peaks, fit, total, n)
     else
@@ -258,3 +269,5 @@ function fit_joint_amplitudes!(residual, owners, peaks, fit, total, n, g::JointG
     restore_gram_residual!(g, residual, peaks, fit)
     return total
 end
+
+include("joint_spatial.jl")

@@ -38,7 +38,7 @@ function plan_profiles!(plan, parents, components, threshold, balanced)
 end
 
 function fit_jobs!(plan, worker, scratch, image, fit, cut, background, components,
-                   balanced, helpers, spatial)
+                   balanced, helpers, spatial, joint_settings)
     assigned = plan.assignments[worker]
     next = 1
     while true
@@ -54,13 +54,18 @@ function fit_jobs!(plan, worker, scratch, image, fit, cut, background, component
         next += 1
         trace_component!(scratch, image, components[i].first_pixel, cut, background)
         hits = empty!(plan.results[plan.slot[i]])
+        if joint_settings !== nothing
+            gradient_candidates!(scratch, image, background, joint_settings.merge_radius;
+                                 saturation=fit.saturation)
+        end
+        joint = joint_settings === nothing ? nothing : scratch
         fit_component!(hits, scratch.flash_fit_workspace, image, scratch.queue, fit,
-                       background; cut, seed_workers=helpers, spatial)
+                       background; cut, seed_workers=helpers, spatial, joint)
     end
 end
 
 function scheduled_profiles!(emitters, workspace, image, settings, cut, background,
-                             parents, components, workers)
+                             parents, components, workers, joint_settings=nothing)
     plan = workspace.schedule
     balanced = workspace.scheduling === :balanced
     plan_profiles!(plan, parents, components, settings.overlap_area, balanced)
@@ -70,7 +75,7 @@ function scheduled_profiles!(emitters, workspace, image, settings, cut, backgrou
     if !isempty(plan.jobs)
         Threads.@threads :dynamic for w in 1:min(workers, length(plan.jobs))
             fit_jobs!(plan, w, workspace.workers[w], image, settings.flash_fit::FlashFit,
-                      cut, background, components, balanced, helpers, spatial)
+                      cut, background, components, balanced, helpers, spatial, joint_settings)
         end
     end
 

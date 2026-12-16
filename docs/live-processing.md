@@ -155,8 +155,8 @@ HGCM then emits the original label ranges to their original callbacks.
 This uses extra memory and delays the first callback, while keeping each
 worker's detection order and spectrum accumulation order unchanged.
 Set `scheduling=:static` for direct callbacks without this buffer.
-One worker, non-strided frames and other overlap methods retain the original
-processing path.
+One worker and non-strided frames retain the original processing path.
+For joint fits, only the experimental combination below uses this queue.
 
 Cooperative scans use at least 4,096 group pixels per chunk and at most
 the smaller of the worker and Julia thread counts. A group needs at least
@@ -184,6 +184,31 @@ After the tasks finish, HGCM removes rejected seeds in the original order
 and updates the center indices. The next refit pass uses a fresh dependency
 graph because centers can move. The extra bookkeeping can cost more than
 it saves when nearly every fit has to wait for its neighbors.
+
+#### Spatial scheduling for joint fits
+
+Select the joint solver explicitly when you prepare the calibration.
+Keep the same pBASEX tallies and parallel callback as in the live example.
+
+```julia
+flash_fit = FlashFit(profile; min_amplitude=60, min_separation=2,
+                     split_min_rms_gain=4.0, joint_solver=:spatial)
+settings = Settings(; threshold=28, min_area=2, overlap_area=40,
+                    overlap_method=:joint_profile, flash_fit)
+parallel = ParallelWorkspace(; workers=4, tiles=4, scheduling=:spatial)
+```
+
+These are example settings. Omit `split_min_rms_gain` to skip the pair test.
+Start Julia with enough threads for the workers. The number of helpers per
+group is limited by both counts. When one group dominates, helpers can
+build the interaction graph and check independent split proposals. Workers
+still send the same label ranges to the same callbacks. Buffering can delay
+the first callback and increase memory use.
+
+Compare with `joint_solver=:active` using the same frame sequence, geometry,
+worker count and split setting. Measure the complete time to a spectrum
+and the fraction of frames that miss the acquisition interval.
+[How the spatial joint solver works](joint-flash-profile-fitting.md#experimental-spatial-joint-solver)
 
 ## Experimental options during acquisition
 
