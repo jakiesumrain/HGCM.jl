@@ -3,6 +3,18 @@
 Use representative frames to choose the background correction, threshold, and
 spot sizes. Keep the same frames and preprocessing when comparing settings.
 
+## Check the center and the full detector separately
+
+In the [noisy Xe model experiment](model-experiment.html#results), the best central score changed with the impact density.
+Joint +4 led inside 30 pixels at moderate density. Profile +4 led there at severe density.
+Both reported fewer than half the true central impacts at severe density.
+The [interactive comparison](undergraduate-guide.html#xeLab) shows all five methods.
+
+The main comparison sent groups of 60 pixels or more to the fitter.
+The [inner ring test](model-experiment.html#inner) used 200 pixels.
+Use these settings as examples. Check the group sizes and the background in your frames.
+Inspect [blank frames](model-experiment.html#background) and [smooth light without rings](model-experiment.html#passes) before you assign a physical origin to a peak.
+
 ## Establish a baseline
 
 1. **Correct the background.** Pass a per-pixel dark image to `centroid!` as
