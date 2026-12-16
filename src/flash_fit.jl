@@ -51,6 +51,7 @@ struct FlashKernel
     variance::Float64
     # Ordered sums through each pixel, including the empty prefix at index 1.
     prefix::Vector{NTuple{2,Float64}}
+    correlations::Union{Nothing,Array{Float64,3}}
 
     function FlashKernel(pixels)
         total = squares = 0.0
@@ -61,8 +62,11 @@ struct FlashKernel
             squares += k*k
             prefix[i+1] = (total, squares)
         end
-        return new(pixels, total, squares - total*total/length(pixels), prefix)
+        return new(pixels, total, squares - total*total/length(pixels), prefix, nothing)
     end
+
+    FlashKernel(k::FlashKernel, correlations) =
+        new(k.pixels, k.total, k.variance, k.prefix, correlations)
 end
 
 function validated_profile_peak(profile)
@@ -144,6 +148,7 @@ struct FlashFit{N}
                       Array{FlashTrialPlan}(undef, 0, 0, 0)
         compact = joint_solver !== :reference && compact_joint_kernels(kernels)
         compact && n == 4 && append_joint_trial_weights!(trial_plans)
+        joint_solver === :gram && prepare_gram_correlations!(kernels)
         return new{n}(kernels, trial_plans, min_amplitude, min_separation, passes,
                       saturation, early_seed_cutoff, gradient_warm_start,
                       joint_solver === :optimized, compact, joint_solver === :gram, split_min_rms_gain)

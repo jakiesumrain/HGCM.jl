@@ -162,6 +162,55 @@ end
     end
 end
 
+@testset "Gram correlations use the calibrated grid and detector orientation" begin
+    # A nonsymmetric rectangle exposes reversed offsets and transposed axes.
+    profile = [Float64(x*x + x*y + y) for x in 1:3, y in 1:5]
+    for solver in (:reference, :optimized)
+        fit = FlashFit(profile; min_amplitude=5, joint_solver=solver)
+        @test all(k -> k.correlations === nothing, fit.kernels)
+    end
+    for grid in (1, 2, 3, 4, 8)
+        fit = FlashFit(profile; min_amplitude=5, subpixels=grid, joint_solver=:gram)
+        kernels = fit.kernels
+        w, h = size(kernels[1].pixels)
+        @test all(k -> size(k.correlations) == (2w-1, 2h-1, grid^2), kernels)
+        # Check every phase pair and displacement on the odd grid, plus
+        # extreme phases on the other grids. Accumulate in detector order.
+        indices = grid == 3 ? eachindex(kernels) : unique([1,grid,grid^2])
+        for i in indices, j in indices, dy in 1-h:h-1, dx in 1-w:w-1
+            a, b = kernels[i], kernels[j]
+            expected = 0.0
+            for y in 1:h, x in 1:w
+                checkbounds(Bool, b.pixels, x-dx, y-dy) || continue
+                expected += a.pixels[x,y]*b.pixels[x-dx,y-dy]
+            end
+            @test a.correlations[w+dx,h+dy,j] === expected
+        end
+    end
+end
+
+@testset "Gram lookup falls back for masks, cropped windows and costly tables" begin
+    for (grid, side) in ((10, 11), (1, 131))
+        fit = FlashFit(ones(side, side); min_amplitude=5, subpixels=grid, joint_solver=:gram)
+        @test all(k -> k.correlations === nothing, fit.kernels)
+    end
+    for grid in (4, 10)
+        fit = FlashFit(ones(11,11); min_amplitude=5, subpixels=grid, joint_solver=:gram)
+        for (x, masked) in ((10,false), (1,false), (10,true), (24,false))
+            r = zeros(32, 24)
+            masked && (r[11,10] = NaN)
+            a, b = [HGCM.gram_site(r, fit, HGCM.FittedFlash(grid*u+1,grid*10-1,5.0),
+                                   count(isfinite, r), i) for (i,u) in enumerate((10,x))]
+            @test (a.phase_index == 0) == masked
+            @test (b.phase_index == 0) == (masked || x == 1)
+            for (u,v) in ((a,b), (b,a))
+                table = u.phase_index == 0 ? nothing : fit.kernels[u.phase_index].correlations
+                @test HGCM.gram_overlap(r, fit, u, v, table) === HGCM.direct_gram_overlap(r, fit, u, v)
+            end
+        end
+    end
+end
+
 @testset "Sparse Gram rows follow motion, masks and ownership" begin
     workspace = Workspace()
     for (radius, grid) in ((5, 4), (3, 1), (7, 3))

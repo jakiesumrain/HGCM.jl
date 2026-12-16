@@ -1,3 +1,37 @@
+# A calibration owns one read-only table shared by all workers. Bound both
+# storage and setup work (large kernels can be expensive even on coarse grids).
+const GRAM_TABLE_BYTES = 32 * 1024^2
+const GRAM_TABLE_PRODUCTS = 256 * 1024^2
+
+function prepare_gram_correlations!(kernels)
+    w, h = size(kernels[1].pixels)
+    phases = length(kernels)
+    # Divide the budgets before multiplying dimensions. Across all offsets
+    # each pixel in the first kernel meets each pixel in the second once.
+    offsets_per_pair = GRAM_TABLE_BYTES ÷ sizeof(Float64) ÷ phases ÷ phases
+    (2w-1) > offsets_per_pair ÷ (2h-1) && return nothing
+    length(kernels[1].pixels) > isqrt(GRAM_TABLE_PRODUCTS) ÷ phases && return nothing
+    # Store a slice per phase. The neighbor loop loads it once per moved site.
+    for i in 1:phases
+        kernels[i] = FlashKernel(kernels[i], Array{Float64}(undef, 2w-1, 2h-1, phases))
+    end
+    for i in 1:phases, j in 1:i
+        a, b = kernels[i].pixels, kernels[j].pixels
+        forward, reverse = kernels[i].correlations, kernels[j].correlations
+        for dy in 1-h:h-1, dx in 1-w:w-1
+            product = 0.0
+            # Same detector order as direct evaluation, including when
+            # exchanging the templates and reversing the displacement.
+            @inbounds for y in max(1,1+dy):min(h,h+dy), x in max(1,1+dx):min(w,w+dx)
+                product += a[x,y]*b[x-dx,y-dy]
+            end
+            forward[w+dx,h+dy,j] = product
+            i == j || (reverse[w-dx,h-dy,i] = product)
+        end
+    end
+    return nothing
+end
+
 # One sparse, uncentered Gram matrix per worker. Rows use the original
 # peak indices so pruning never changes the coordinate descent order.
 struct GramEdge
@@ -8,6 +42,7 @@ end
 struct GramSite
     qx::Int
     qy::Int
+    phase_index::Int  # Zero for clipped or masked supports.
     window::JointWindow
     xs::UnitRange{Int}
     ys::UnitRange{Int}
@@ -49,12 +84,26 @@ function gram_site(residual, fit, peak, n, i)
         xs = w.left+first(w.cols):w.left+last(w.cols)
         ys = w.top+first(w.rows):w.top+last(w.rows)
     end
-    return GramSite(peak.qx, peak.qy, w, xs, ys)
+    full = w.compact || (length(w.cols), length(w.rows)) == size(fit.kernels[1].pixels)
+    index = full && !w.masked ? w.phase_x + (w.phase_y-1)*grid_size(fit) : 0
+    return GramSite(peak.qx, peak.qy, index, w, xs, ys)
 end
 
 # Intersect the two supports in detector coordinates. The fixed mask is
 # shared by both windows, so one unmasked box guarantees a clean intersection.
-function gram_overlap(residual, fit, a, b)
+@inline function gram_overlap(residual, fit, a, b, table)
+    if table !== nothing && b.phase_index != 0
+        # Use the padded kernel origins, even for compact supports.
+        u, v = a.window, b.window
+        x = length(u.cols) + v.left - u.left
+        y = length(u.rows) + v.top - u.top
+        checkbounds(Bool, table, x, y, b.phase_index) || return 0.0
+        return @inbounds table[x,y,b.phase_index]
+    end
+    return direct_gram_overlap(residual, fit, a, b)
+end
+
+function direct_gram_overlap(residual, fit, a, b)
     xs = max(first(a.xs), first(b.xs)):min(last(a.xs), last(b.xs))
     ys = max(first(a.ys), first(b.ys)):min(last(a.ys), last(b.ys))
     (isempty(xs) || isempty(ys)) && return 0.0
@@ -141,12 +190,13 @@ function build_gram!(g, residual, owners, peaks, fit, n)
     for i in g.active
         g.moved[i] || continue
         a = g.sites[i]
+        table = a.phase_index == 0 ? nothing : fit.kernels[a.phase_index].correlations
         bx, by = cld(first(a.xs), width), cld(first(a.ys), height)
         for y in max(1, by-1):min(ny, by+1), x in max(1, bx-1):min(nx, bx+1)
             j = g.heads[x+(y-1)*nx]
             while j != 0
                 if j < i || !g.moved[j]
-                    value = gram_overlap(residual, fit, a, g.sites[j])
+                    value = gram_overlap(residual, fit, a, g.sites[j], table)
                     if !iszero(value)
                         push!(g.rows[i], GramEdge(j, value))
                         push!(g.rows[j], GramEdge(i, value))

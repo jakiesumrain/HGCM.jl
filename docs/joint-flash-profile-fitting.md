@@ -468,7 +468,7 @@ same optional one-versus-two test.
 
 Suppose the amplitudes change many times before the centers move.
 The overlap of two templates stays the same throughout these sweeps.
-HGCM computes it once from the visible pixels in their intersection.
+HGCM needs only one coefficient for the visible part of their intersection.
 For residual $R$, define
 
 $$
@@ -492,8 +492,8 @@ distant flash can have $G_{ij}=0$ and still see a different background
 through $T$. This scalar supplies the dense correction $-S_i S_j/n$
 without storing a dense matrix.
 
-HGCM locates neighboring templates in spatial bins. It computes each
-overlap directly and stores the value in both rows. Moving a center
+HGCM locates neighboring templates in spatial bins. It stores each
+overlap in both rows. Moving a center
 invalidates its incident edges. Pruning removes the corresponding
 interactions. Each new group starts with an empty graph, so a change
 of mask or calibration cannot reuse an old coefficient.
@@ -511,6 +511,39 @@ applying one net residual update can round differently from updating
 each pixel after every amplitude change. A near tie or a threshold
 decision can therefore change a detection. Use the pixel solvers for
 exact comparisons. [Sparse solver code](../src/joint_gram.jl)
+
+#### Reuse template overlaps across frames
+
+Two fully visible templates with no masked samples have the same overlap
+wherever they lie on the detector, provided their subpixel phases and
+relative displacement stay the same. For example, moving both flashes
+three pixels to the right leaves their coefficient unchanged.
+
+When you construct a `FlashFit` with `joint_solver=:gram`, HGCM prepares
+the following cross-correlations from the shifted calibration templates.
+Here $(d_x,d_y)$ is the integer origin of the second kernel minus that
+of the first. Each phase $\phi$ specifies both subpixel offsets.
+
+$$
+C_{\phi_i,\phi_j}(d_x,d_y) =
+\sum_{x,y} K_{\phi_i}(x,y) K_{\phi_j}(x-d_x,y-d_y).
+$$
+
+The solver reads $G_{ij}$ from this table for complete, unmasked
+supports. It sums the products directly for cropped windows or masks
+in the support, including saturation and neighboring groups. A mask
+in verified zero padding cannot affect a product. Both paths add the
+products in the same order. The table does not store the background
+correction or any frame data.
+
+Reuse one calibration across frames and workers. With `subpixels=s`
+and padded kernel dimensions $w$ and $h$, the table holds
+$(2w-1)(2h-1)s^4$ double-precision values. An 11 × 11 profile produces
+13 × 13 kernels. The table uses 1.22 MiB at `s=4` and 19.53 MiB at
+`s=8`. HGCM skips the table if its values would exceed 32 MiB or the
+full calculation before symmetry would require more than $2^{28}$
+products. Direct calculation then handles all pairs. Other solvers
+skip table preparation entirely.
 
 ### Skip multiplications by zero
 

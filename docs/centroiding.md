@@ -191,8 +191,10 @@ most useful for crowded groups that need many sweeps. See
 
 For an experimental sparse amplitude solve, change the example to
 `joint_solver=:gram`. This can save time when the fit revisits many
-overlapping flashes. It uses extra per-worker memory and changes how
-floating-point values round. Use `:reference` or `:optimized` when
+overlapping flashes. Reuse the calibration across frames. It prepares
+a shared overlap table when practical (1.22 MiB for an 11 × 11 profile
+with four subdivisions). Each worker also uses a private graph. Sparse
+updates can change rounding. Use `:reference` or `:optimized` when
 exact reproduction matters. See the
 [sparse Gram solver](joint-flash-profile-fitting.md#experimental-sparse-gram-solver).
 
