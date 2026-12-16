@@ -210,7 +210,7 @@ unless marked **+4** (`split_min_rms_gain=4.0`). Gradient warm start was off.
 | Profile | 454,461 | 131,154 | 37.4% | 0.775 / 0.847 | 3.94% |
 | Profile +4 | 514,618 | 185,698 | 63.3% | 0.770 / 0.854 | 5.40% |
 | Joint | 566,875 | 244,888 | 175.8% | 0.787 / 0.839 | 3.84% |
-| Joint +4 | 620,957 | 296,132 | 236.1% | 0.785 / 0.846 | 3.96% |
+| Joint +4 | 620,957 | 296,132 | 236.1% | 0.785 / 0.846 | 3.95% |
 
 We used all 500 frames of `187p75_ele` with `overlap_area=200`. A PicassoSR
 MLE replay (5-pixel box, minimum net gradient 300) skipped one candidate
@@ -221,13 +221,21 @@ four-quadrant Hansen–Law inversion with both axes averaged only for
 The dip is the minimum from 24 to 24.7 eV. Percentages use the taller
 Xe 4d peak of each spectrum.
 
-The old 320-patch injection test used the same measured template to generate
-and fit flashes. With `overlap_area=2` and `early_seed_cutoff=false`, profile
-+4 matched 464 of 640 flashes (F1 0.697), joint +4 matched 435 (0.674)
+The original 320-patch injection test used the same measured template to generate
+and fit flashes. With `overlap_area=2` and `early_seed_cutoff=false`,
+profile +4 matched 464 of 640 flashes (F1 0.697), joint +4 matched 435 (0.674)
 and PicassoSR matched 280 (0.570). The paired 95% bootstrap interval for
 joint +4 minus profile +4 was −0.062 to +0.016. At the experimental area
 thresholds neither HGCM method resolved both flashes in any isolated pair
 on these small patches. Test the group size distribution as well as the fit.
+
+In larger simulations with the dense recording settings, we placed flashes
+at random within a disk of radius 30 pixels on a flat, noisy background.
+Across 40 scenes at 120 flashes each, joint +4 achieved F1 0.533 versus
+0.504 for profile +4. At 240 flashes each the ranking reversed (0.430
+versus 0.466). In a separate control, a broad Gaussian background without
+flashes produced 1,612 false detections in 40 scenes for each HGCM setting.
+All came from groups below 200 pixels that bypassed the fitter.
 
 Keep `:profile` as the starting point. The additional joint detections in
 the dense center have no independent truth labels. The reference and spatial
