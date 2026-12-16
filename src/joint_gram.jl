@@ -48,6 +48,8 @@ struct GramSite
     ys::UnitRange{Int}
 end
 
+include("joint_active.jl")
+
 mutable struct JointGram
     built::Int
     sites::Vector{GramSite}
@@ -58,10 +60,11 @@ mutable struct JointGram
     active::Vector{Int}
     initial::Vector{Float64}
     products::Vector{Float64}
+    coordinates::Union{Nothing,Vector{ActiveCoordinate}}
 end
 
 JointGram() = JointGram(0, GramSite[], Vector{GramEdge}[], Int[], Int[], Bool[],
-                        Int[], Float64[], Float64[])
+                        Int[], Float64[], Float64[], nothing)
 
 function begin_gram_group!(workspace)
     cache = workspace.joint_windows
@@ -247,7 +250,11 @@ end
 function fit_joint_amplitudes!(residual, owners, peaks, fit, total, n, g::JointGram)
     isempty(peaks) && return total
     build_gram!(g, residual, owners, peaks, fit, n)
-    total = gram_sweeps!(g, peaks, fit, total, n)
+    if fit.active_joint && length(g.active) >= ACTIVE_MIN_SITES
+        total = active_sweeps!(g, peaks, fit, total, n)
+    else
+        total = gram_sweeps!(g, peaks, fit, total, n)
+    end
     restore_gram_residual!(g, residual, peaks, fit)
     return total
 end

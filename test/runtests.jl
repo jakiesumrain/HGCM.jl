@@ -211,6 +211,71 @@ end
     end
 end
 
+@testset "Active amplitudes respond to distant changes in background" begin
+    profile = zeros(3, 3)
+    profile[2, 2] = 1
+    gram = FlashFit(profile; min_amplitude=1, subpixels=1, joint_solver=:gram)
+    active = FlashFit(profile; min_amplitude=1, subpixels=1, joint_solver=:active)
+    data = zeros(34, 18)
+    sites = [(x,y) for y in 3:4:15 for x in 3:4:31]
+    data[sites[1]...] = 2
+    data[sites[2]...] = 2000
+    # The weak site projects to zero at first. Removing the bright site
+    # lowers the mean enough to activate it, even with no shared pixels.
+    total, n = HGCM.joint_residual_stats(data)
+    @test total/n > data[sites[1]...]
+    function solve(fit, count, ws)
+        g = HGCM.begin_gram_group!(ws)
+        peaks = [HGCM.FittedFlash(x,y,0.0) for (x,y) in sites[1:count]]
+        owners = zeros(Int, size(data))
+        for (i,p) in enumerate(peaks)
+            owners[p.qx,p.qy] = i
+        end
+        r = copy(data)
+        t = HGCM.fit_joint_amplitudes!(r, owners, peaks, fit, total, n, g)
+        @test isempty(g.rows[1])
+        return t, r, getproperty.(peaks, :amplitude)
+    end
+    ws = Workspace()
+    @test isequal(solve(active,31,ws), solve(gram,31,Workspace()))
+    @test ws.joint_windows.coordinates === nothing
+    t, r, a = solve(active,32,ws)
+    @test length(ws.joint_windows.coordinates) == 32
+    @test a[1] ≈ 2 atol=0.001
+    @test a[2] ≈ 2000 atol=0.001
+    @test all(iszero, a[3:end])
+    @test t ≈ sum(r) atol=1e-10
+    @test maximum(abs, r) < 0.001
+    @test isequal(solve(gram,32,ws), solve(gram,32,Workspace()))
+end
+
+@testset "Active joint solver reuses scratch and keeps worker order" begin
+    profile = [exp(-(x^2+y^2)/4) for x in -4:4, y in -4:4]
+    frame = zeros(90,48)
+    for x in 5:6:83, y in 5:6:41
+        frame[x-4:x+4,y-4:y+4] .+= (100 + mod(x*y, 70)) .* profile
+    end
+    # Keep the flashes in one group and mask individual saturated samples.
+    frame[4:84,4:42] .+= 12
+    ws = Workspace()
+    parallel = ParallelWorkspace(workers=2, tiles=4)
+    for gain in (Inf,4.0)
+        fit = FlashFit(profile; min_amplitude=30, saturation=175,
+                       split_min_rms_gain=gain, joint_solver=:active)
+        settings = Settings(threshold=10, min_area=2, overlap_area=10,
+                            overlap_method=:joint_profile, flash_fit=fit)
+        expected = centroid!(Detection[], ws, frame, settings)
+        @test length(expected) >= HGCM.ACTIVE_MIN_SITES
+        @test ws.joint_windows.coordinates !== nothing
+        @test all(h -> isfinite(h.weight) && h.weight >= 30, expected)
+        for input in (frame, zero(frame), frame)
+            out = [Detection[] for _ in parallel.workers]
+            foreach_detection_parallel!([h -> push!(v,h) for v in out], parallel, input, settings)
+            @test isequal(vcat(out...), input === frame ? expected : Detection[])
+        end
+    end
+end
+
 @testset "Sparse Gram rows follow motion, masks and ownership" begin
     workspace = Workspace()
     for (radius, grid) in ((5, 4), (3, 1), (7, 3))

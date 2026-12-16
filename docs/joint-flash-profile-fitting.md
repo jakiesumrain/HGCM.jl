@@ -545,6 +545,56 @@ full calculation before symmetry would require more than $2^{28}$
 products. Direct calculation then handles all pairs. Other solvers
 skip table preparation entirely.
 
+### Experimental active-set amplitude updates
+
+Select `joint_solver=:active` in `FlashFit` with
+`overlap_method=:joint_profile`. The default joint solver is still
+`:reference`. Select `:gram` to use the same sparse graph without
+screening. All three use the same calibration inputs.
+
+For a fixed set of centers, define the negative gradient of half the
+squared error after removing the shared background,
+
+$$
+g_i=P_i-S_i T/n,\qquad D_i=G_{ii}-S_i^2/n.
+$$
+
+When $D_i>0$, a positive amplitude is optimal along its coordinate if
+$g_i=0$. An amplitude at zero is optimal if $g_i\leq 0$, because it
+cannot decrease further. The trial change before enforcing the lower
+bound is $s_i=g_i/D_i$. A full update gives
+$a_i'=\max(0,a_i+s_i)$.
+
+With at least 32 remaining candidates, each worker packs the fixed
+coefficients, including $S_i/n$ and $1/D_i$, into a reusable buffer.
+For smaller solves it uses ordinary Gram sweeps. The active set is
+determined during each scan in the original candidate order.
+
+- At zero, skip an update when $s_i$ is at or below the screening limit.
+- Above zero, skip an update only when $|s_i|$ is within the limit and
+  the proposed amplitude remains positive. A move to zero still runs.
+- Otherwise apply the projected update, including the changes to the
+  shared background and all overlapping neighbors.
+
+The solver rechecks each skipped candidate on the next sweep. A bright
+flash on the opposite side of the group can change $T$, so even a
+candidate with no neighbors can become active again.
+
+The stopping tolerance is $\tau=0.001\,a_{\min}$. The screening limit
+is zero on the first sweep and every fourth sweep, including sweep 32.
+On other sweeps the limit stays zero until a change larger than $\tau$
+has already forced another sweep. Only then can the fitter defer steps
+up to $\tau/4096$. At a 60 ADU minimum, that is about 0.00001465 ADU.
+Any sweep that declares convergence therefore checks all coordinates
+without deferring a nonzero change. The 32-sweep cap can still stop a
+solve before convergence.
+
+These limits are engineering choices. The screening limit bounds one
+deferred step, not the final amplitude error. Caching the reciprocals
+also changes rounding. Small changes can influence the next position
+search or a cutoff decision. Compare against `:gram` on your own data
+before using this mode for spectra. [Active solver code](../src/joint_active.jl)
+
 ### Skip multiplications by zero
 
 An 11 × 11 measured profile can have a ring of zeros around its edge.
@@ -698,7 +748,7 @@ Measure recall, false detections, count bias, and position error by separation a
 | `saturation` | Masks pixels at or above the supplied value during profile fitting. Default is `Inf`. Group labeling still uses the supplied image. |
 | `overlap_area` | Selects which groups enter overlap handling. |
 | `overlap_method` | Chooses the initial fit. Default is `:profile`. |
-| `joint_solver` | Selects the amplitude solver for `:joint_profile` only. Default is `:reference`. Use `:optimized` to reuse template statistics or `:gram` for experimental sparse updates. |
+| `joint_solver` | Selects the amplitude solver for `:joint_profile` only. Default is `:reference`. Use `:optimized` to reuse template statistics, `:gram` for sparse updates or `:active` for experimental active-set screening. |
 | `merge_radius` | Merges gradient candidates in `:gradient` and `:joint_profile`. Default is 1.5 pixels. |
 | `split_min_rms_gain` | Sets the minimum score for the optional pair test after either profile fit. Default is `Inf`, which skips the test. |
 
