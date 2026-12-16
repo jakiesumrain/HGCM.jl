@@ -274,6 +274,47 @@ end
     end
 end
 
+@testset "Joint amplitude masks and compact column boundaries" begin
+    profile = zeros(11, 11)
+    profile[2:10, 2:10] .= [exp(-(x^2+2y^2)/8) for x in -4:4, y in -4:4]
+    fit = FlashFit(profile; min_amplitude=5, joint_solver=:optimized)
+    a, b = HGCM.FittedFlash(37, 37, 7.5), HGCM.FittedFlash(93, 37, 9.0)
+    # The first box starts at x=5. The mask at x=3 is in the padding.
+    # Move the second mask across the vector/scalar boundary of box b.
+    for lane in (1, 8, 9, 10)
+        residual = [sin(x+y) + x/5 for x in 1:32, y in 1:18]
+        residual[3, 9] = residual[18+lane, 9] = NaN
+        total, n = HGCM.joint_residual_stats(residual)
+        wa = HGCM.joint_window(residual, fit, a, n, 1)
+        wb = HGCM.joint_window(residual, fit, b, n, 2)
+        @test !wa.masked && wb.masked && HGCM.joint_pair_allowed(wa, wb)
+        products = HGCM.joint_products(residual, fit, wa, wb)
+        for (peak, w, p) in zip((a, b), (wa, wb), products)
+            expected = HGCM.joint_score(residual, fit, peak.qx, peak.qy, total, n, peak.amplitude)
+            @test HGCM.cached_joint_score(residual, fit, w, total, n, peak.amplitude) === expected
+            @test HGCM.joint_amplitude(p, w.sumk, w.norm2, total, n, peak.amplitude) === expected
+            full, compact = copy(residual), copy(residual)
+            HGCM.update_residual!(full, fit, peak, -1)
+            HGCM.update_joint_residual!(compact, fit, w, peak.amplitude)
+            @test isequal(full, compact)
+        end
+    end
+
+    # Adding one zero-weight pixel must still change the visibility decision.
+    for visible in (84, 85)
+        residual = fill(NaN, 18, 18)
+        residual[5:13, 5:13] .= profile[2:10, 2:10]
+        border_count = visible - 9*9
+        residual[3, 3:(2+border_count)] .= 0.0
+        total, n = HGCM.joint_residual_stats(residual)
+        w = HGCM.joint_window(residual, fit, a, n, 1)
+        @test n == visible
+        @test (w.norm2 > 0) == (visible == 85)
+        @test HGCM.cached_joint_score(residual, fit, w, total, n, a.amplitude) ===
+              HGCM.joint_score(residual, fit, a.qx, a.qy, total, n, a.amplitude)
+    end
+end
+
 @testset "Joint position batches preserve all eight scalar scores" begin
     profile = zeros(11, 11)
     profile[2:10, 2:10] .= [exp(-(x^2+2y^2+x*y)/9) for x in -4:4, y in -4:4]

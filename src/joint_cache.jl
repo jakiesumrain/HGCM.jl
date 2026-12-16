@@ -13,7 +13,7 @@ struct JointWindow
     rows::UnitRange{Int}
     sumk::Float64
     norm2::Float64
-    masked::Bool
+    masked::Bool  # At least one invalid pixel in the box used for products.
     compact::Bool
 end
 
@@ -38,6 +38,23 @@ function joint_window(residual, fit, peak, n, index)
             norm2 = squares - sumk*sumk/n
             return JointWindow(index, px, py, left, top, cols, rows, sumk, norm2,
                                false, fit.compact_joint)
+        elseif fit.compact_joint
+            # Visibility includes the padded border. Only a mask inside
+            # the shifted support needs handling on subsequent sweeps.
+            x0 = joint_start(px, grid_size(fit))
+            y0 = joint_start(py, grid_size(fit))
+            sumk = squares = 0.0
+            masked = false
+            @inbounds for dy in 0:(JOINT_SUPPORT-1), dx in 0:(JOINT_SUPPORT-1)
+                x, y = x0+dx, y0+dy
+                valid = isfinite(residual[left+x, top+y])
+                masked |= !valid
+                k = ifelse(valid, kernel[x, y], 0.0)
+                sumk += k
+                squares += k*k
+            end
+            norm2 = visible < cld(length(kernel), 2) ? 0.0 : squares - sumk*sumk/n
+            return JointWindow(index, px, py, left, top, cols, rows, sumk, norm2, masked, true)
         end
     end
     sumk = squares = 0.0
@@ -51,8 +68,7 @@ function joint_window(residual, fit, peak, n, index)
     end
     area = length(cols)*length(rows)
     norm2 = visible < max(3, cld(area, 2)) ? 0.0 : squares - sumk*sumk/n
-    compact = fit.compact_joint && length(cols) == JOINT_FAST_WIDTH && length(rows) == JOINT_FAST_WIDTH
-    return JointWindow(index, px, py, left, top, cols, rows, sumk, norm2, visible < area, compact)
+    return JointWindow(index, px, py, left, top, cols, rows, sumk, norm2, visible < area, false)
 end
 
 @inline function cached_joint_score(residual, fit, window, total, n, current)
@@ -84,6 +100,13 @@ end
     return joint_amplitude(product, window.sumk, window.norm2, total, n, current)
 end
 
+# Linear offsets just before the first x sample of a compact column.
+@inline function joint_offsets(residual, window, x, y)
+    return (window.top+y-1)*size(residual, 1) + window.left+x-1, (y-1)*JOINT_FAST_WIDTH + x-1
+end
+
+@inline joint_load8(data, offset) = ntuple(i -> VecElement(@inbounds data[offset+i]), Val(8))
+
 @inline function update_joint_residual!(residual, fit, window, delta)
     kernel = fit.kernels[window.phase_x, window.phase_y].pixels
     # Only independent writes are vectorized. Masked pixels stay NaN.
@@ -92,9 +115,17 @@ end
         # Use the same pixels for the residual write as for the dot product.
         x0 = joint_start(window.phase_x, grid_size(fit))
         y0 = joint_start(window.phase_y, grid_size(fit))
-        @inbounds for dy in 0:(JOINT_SUPPORT-1), dx in 0:(JOINT_SUPPORT-1)
-            x, y = x0+dx, y0+dy
-            residual[window.left+x, window.top+y] += (-delta)*kernel[x, y]
+        scale = ntuple(_ -> VecElement(-delta), Val(8))
+        @inbounds for dy in 0:(JOINT_SUPPORT-1)
+            r, k = joint_offsets(residual, window, x0, y0+dy)
+            change = trial_products(scale, joint_load8(kernel, k))
+            updated = add_trials(joint_load8(residual, r), change)
+            for i in 1:8
+                residual[r+i] = updated[i].value
+            end
+            for i in 9:JOINT_SUPPORT
+                residual[r+i] += (-delta)*kernel[k+i]
+            end
         end
         return nothing
     end
@@ -178,10 +209,36 @@ end
     return paired_products(residual, fit, a, b, x, y, x, y, length(a.rows), Val(JOINT_FAST_WIDTH))
 end
 
+# Only the multiplications are independent. Add each product to the
+# running total in pixel order, including the two remaining samples.
+@inline function joint_column_product(residual, kernel, window, x, y, total)
+    r, k = joint_offsets(residual, window, x, y)
+    values = joint_load8(residual, r)
+    if window.masked
+        values = map(z -> VecElement(ifelse(isfinite(z.value), z.value, 0.0)), values)
+    end
+    products = trial_products(joint_load8(kernel, k), values)
+    @inbounds for i in 1:8
+        total += products[i].value
+    end
+    @inbounds for i in 9:JOINT_SUPPORT
+        z = residual[r+i]
+        total += kernel[k+i]*ifelse(!window.masked || isfinite(z), z, 0.0)
+    end
+    return total
+end
+
 @inline function paired_products(residual, fit, a, b, ax, ay, bx, by, height, ::Val{N}) where {N}
     ka = fit.kernels[a.phase_x, a.phase_y].pixels
     kb = fit.kernels[b.phase_x, b.phase_y].pixels
     p = q = 0.0
+    if N == JOINT_SUPPORT
+        for dy in 0:(JOINT_SUPPORT-1)
+            p = joint_column_product(residual, ka, a, ax, ay+dy, p)
+            q = joint_column_product(residual, kb, b, bx, by+dy, q)
+        end
+        return p, q
+    end
     # Mask each lane separately before multiplication so NaNs cannot spread.
     if a.masked || b.masked
         @inbounds for dy in 0:(height-1), dx in 0:(N-1)

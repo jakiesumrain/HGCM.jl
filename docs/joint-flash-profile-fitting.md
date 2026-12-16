@@ -475,8 +475,17 @@ sizes and windows cut by the image edge keep their full available extent.
 When the amplitude changes by $\Delta a_i$, each residual pixel changes
 by $-\Delta a_i K_i$. Outside the verified box, $K_i$ is zero. HGCM
 therefore updates only the same 100 pixels during amplitude sweeps.
-It still counts visible pixels and checks the mask across the original
-169 pixels. A faint nonzero tail keeps the full calculation.
+HGCM still counts visible pixels across all 169 pixels. At least 85
+must be visible. If a missing pixel lies outside the box, it affects
+this count but cannot change the dot product. HGCM checks for missing
+pixels on each sweep only if the box itself contains a missing pixel.
+
+Within each column of ten pixels, HGCM updates the first eight residuals
+together and the last two individually. When reading two independent
+boxes, it also multiplies eight pixel values by their template weights
+together. It adds the products one at a time in the original order.
+This preserves the rounding of the reference calculation. HGCM still
+updates the shared background after each flash.
 
 The box can start at column 2 or 3 of the padded template. Suppose the
 anchor pixels of two flashes are 11 columns apart. Even if the first
