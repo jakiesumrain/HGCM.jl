@@ -49,3 +49,4 @@ live processing, `ParallelWorkspace()` uses `scheduling=:spatial` by default.
 | [Experimental options](docs/experimental-centroiding.md) | Adaptive widths, central recovery, and their limitations |
 | [Live processing](docs/live-processing.md) | Callbacks, pBASEX integration, spatial scheduling, and latency benchmarks |
 | [Interactive undergraduate guide](docs/undergraduate-guide.html) | Download and open in a browser to explore centroiding and spectra offline |
+| [Xe model experiment](docs/model-experiment.html) | Download the HTML file to compare five methods, explore artificial rings and repeat the Julia checks offline |
