@@ -105,6 +105,313 @@ end
     joint_hits = sort(hits; by=hit -> hit.x)
     @test getproperty.(joint_hits, :x) == [16.0, 18.0]
     @test getproperty.(joint_hits, :weight) ≈ [145.0, 90.0] atol=0.05
+    @test workspace.joint_windows === nothing
+    optimized = Settings(threshold=15, min_area=2, overlap_area=9,
+        overlap_method=:joint_profile, flash_fit=FlashFit(profile; min_amplitude=46,
+            split_min_rms_gain=4, joint_solver=:optimized))
+    @test isequal(centroid!(Detection[], workspace, pair, optimized; background=60), hits)
+    @test length(workspace.joint_windows) == 2
+end
+
+@testset "Joint amplitude cache follows positions, masks and calibration" begin
+    @test_throws ArgumentError FlashFit(ones(3, 3); min_amplitude=10, joint_solver=:unknown)
+    workspace = Workspace()
+    for (radius, grid) in ((5, 4), (3, 1), (7, 3))
+        profile = [exp(-(x^2+y^2)/4) for x in -radius:radius, y in -4:4]
+        fit = FlashFit(profile; min_amplitude=10, subpixels=grid, joint_solver=:optimized)
+        residual = [sin(x-y) + x/3 for x in 1:25, y in 1:21]
+        for missing in (0, 1, 15)
+            residual[1:missing, :] .= NaN
+            total, n = HGCM.joint_residual_stats(residual)
+            for x in (1, 9, 13, 24), y in (1, 11, 20), dx in 0:grid-1
+                peak = HGCM.FittedFlash(x*grid + dx, y*grid, 17.25)
+                window = HGCM.joint_window(residual, fit, peak, n, 1)
+                expected = HGCM.joint_score(residual, fit, peak.qx, peak.qy, total, n, peak.amplitude)
+                @test HGCM.cached_joint_score(residual, fit, window, total, n, peak.amplitude) === expected
+                a, b = copy(residual), copy(residual)
+                HGCM.update_residual!(a, fit, peak, -1)
+                HGCM.update_joint_residual!(b, fit, window, peak.amplitude)
+                @test isequal(a, b)
+            end
+        end
+        image = [60 + 130exp(-((x-2)^2+(y-9)^2)/4) + 120exp(-((x-6)^2+(y-9)^2)/4)
+                 for x in 1:24, y in 1:20]
+        image[10:11, 9] .= 120 # Neighboring group inside the template window.
+        for saturation in (Inf, 173.0), gain in (Inf, 4.0)
+            function detect(solver)
+                f = FlashFit(profile; min_amplitude=30, subpixels=grid, saturation,
+                             split_min_rms_gain=gain, joint_solver=solver)
+                s = Settings(threshold=20, min_area=2, overlap_area=8,
+                             overlap_method=:joint_profile, flash_fit=f)
+                centroid!(Detection[], workspace, image, s; background=60)
+            end
+            @test isequal(detect(:optimized), detect(:reference))
+        end
+    end
+end
+
+@testset "Joint products preserve ordered amplitude and background updates" begin
+    profile = [exp(-(x^2+y^2)/5) for x in -5:5, y in -3:3]
+    fit = FlashFit(profile; min_amplitude=4, joint_solver=:optimized)
+    cache = HGCM.JointWindow[]
+    for distance in (12, 13, 19), masked in (0, 1, 2, 3)
+        # At 12 pixels the windows share a column. At 13 they just clear.
+        x2 = 8 + distance
+        residual = [5 + 80exp(-((x-8)^2+(y-7)^2)/5) +
+                        70exp(-((x-x2)^2+(y-7)^2)/5) + sin(x+y)
+                    for x in 1:40, y in 1:16]
+        isodd(masked) && (residual[9, 6] = NaN)
+        masked >= 2 && (residual[x2-1, 8] = NaN)
+        total, n = HGCM.joint_residual_stats(residual)
+        # Candidate 2 has been pruned. Candidate 4 overlaps candidate 3.
+        peaks = [HGCM.FittedFlash(4x+1, 28, 0.0) for x in (8, 15, x2, x2+3)]
+        owners = zeros(Int, size(residual))
+        owners[8, 7], owners[x2, 7], owners[x2+3, 7] = 1, 3, 4
+        reference = copy(peaks)
+        expected = copy(residual)
+        old = HGCM.fit_joint_amplitudes!(expected, owners, reference, fit, total, n, nothing)
+        new = HGCM.fit_joint_amplitudes!(residual, owners, peaks, fit, total, n, cache)
+        @test HGCM.joint_pair_allowed(cache[1], cache[2]) == (distance >= 13)
+        @test !HGCM.joint_pair_allowed(cache[2], cache[3])
+        @test [w.index for w in cache[1:3]] == [1, 3, 4]
+        @test reference[1].amplitude > 0 && reference[3].amplitude > 0
+        @test old === new
+        @test isequal(peaks, reference)
+        @test isequal(residual, expected)
+    end
+end
+
+@testset "Joint fitting skips only verified zero weights" begin
+    profile = zeros(11, 11)
+    profile[2:10, 2:10] .= [exp(-(x^2+2y^2)/8) for x in -4:4, y in -4:4]
+    tail = copy(profile)
+    tail[1, 6] = 1e-30
+    @test !FlashFit(profile; min_amplitude=5).compact_joint
+    @test !FlashFit(tail; min_amplitude=5, joint_solver=:optimized).compact_joint
+    @test !FlashFit(ones(9, 11); min_amplitude=5, joint_solver=:optimized).compact_joint
+    for grid in (1, 3, 4)
+        fit = FlashFit(profile; min_amplitude=5, subpixels=grid, joint_solver=:optimized)
+        @test fit.compact_joint
+        for masked in (false, true)
+            residual = [sin(x+y) + x/5 for x in 1:42, y in 1:20]
+            masked && (residual[10, 9] = NaN)
+            total, n = HGCM.joint_residual_stats(residual)
+            for dx in 0:grid-1, dy in 0:grid-1
+                # Use different phases in the two windows.
+                a = HGCM.FittedFlash(10grid+dx, 10grid+dy, 7.5)
+                b = HGCM.FittedFlash(30grid-dx, 10grid-dy, 9.0)
+                wa = HGCM.joint_window(residual, fit, a, n, 1)
+                wb = HGCM.joint_window(residual, fit, b, n, 2)
+                @test wa.compact && wb.compact && HGCM.joint_pair_allowed(wa, wb)
+                products = HGCM.joint_products(residual, fit, wa, wb)
+                for (peak, window, product) in zip((a, b), (wa, wb), products)
+                    for sign in (-1, 1)
+                        full, compact = copy(residual), copy(residual)
+                        HGCM.update_residual!(full, fit, peak, sign)
+                        HGCM.update_joint_residual!(compact, fit, window, -sign*peak.amplitude)
+                        @test isequal(compact, full)
+                    end
+                    expected = HGCM.joint_score(residual, fit, peak.qx, peak.qy, total, n, peak.amplitude)
+                    @test HGCM.cached_joint_score(residual, fit, window, total, n, peak.amplitude) === expected
+                    @test HGCM.joint_amplitude(product, window.sumk, window.norm2,
+                                               total, n, peak.amplitude) === expected
+                    clean = HGCM.clean_joint_trials(residual, fit, peak)
+                    @test clean == !window.masked
+                    @test HGCM.score_joint_trial(clean, residual, fit, peak.qx, peak.qy,
+                                                 total, n, peak.amplitude) === expected
+                end
+            end
+        end
+    end
+
+    # The current template is clear, but a shifted trial can reach the mask.
+    fit = FlashFit(profile; min_amplitude=5, joint_solver=:optimized)
+    residual = ones(20, 20)
+    residual[17, 10] = NaN
+    peak = HGCM.FittedFlash(40, 40, 1.0)
+    @test !HGCM.clean_joint_trials(residual, fit, peak)
+    edge = HGCM.FittedFlash(4, 40, 1.0)
+    @test !HGCM.clean_joint_trials(residual, fit, edge)
+    @test !HGCM.joint_window(residual, fit, edge, 399, 1).compact
+
+    # Only 81 pixels are visible. This is enough for a 10×10 box but
+    # below the minimum of 85 for the original 13×13 window.
+    fill!(residual, NaN)
+    residual[6:14, 6:14] .= profile[2:10, 2:10]
+    total, n = HGCM.joint_residual_stats(residual)
+    window = HGCM.joint_window(residual, fit, peak, n, 1)
+    @test window.compact && window.masked
+    @test iszero(window.norm2)
+    @test HGCM.cached_joint_score(residual, fit, window, total, n, peak.amplitude) ===
+          HGCM.joint_score(residual, fit, peak.qx, peak.qy, total, n, peak.amplitude)
+end
+
+@testset "Joint updates at the boundary of two shifted boxes" begin
+    profile = zeros(11, 11)
+    profile[2:10, 2:10] .= [exp(-(x^2+y^2)/8) for x in -4:4, y in -4:4]
+    fit = FlashFit(profile; min_amplitude=3, joint_solver=:optimized)
+    cache = HGCM.JointWindow[]
+    for gap in (10, 11, 12), horizontal in (true, false), masked in (true, false)
+        # The first phase extends right (or down), the second left (or up).
+        # At gap 10 the boxes share one column (or row). At 11 they touch.
+        dx, dy = horizontal ? (gap, 0) : (0, gap)
+        x, y = 9+dx, 9+dy
+        peaks = [HGCM.FittedFlash(37, 37, 15.0), HGCM.FittedFlash(4x-1, 4y-1, 20.0)]
+        residual = [7 + sin(i+j) + 60exp(-((i-9)^2+(j-9)^2)/6) +
+                    90exp(-((i-x)^2+(j-y)^2)/5) for i in 1:30, j in 1:30]
+        masked && (residual[x, y+1] = NaN)
+        owners = zeros(Int, size(residual))
+        owners[9, 9], owners[x, y] = 1, 2
+        total, n = HGCM.joint_residual_stats(residual)
+        expected, reference = copy(residual), copy(peaks)
+        old = HGCM.fit_joint_amplitudes!(expected, owners, reference, fit, total, n, nothing)
+        new = HGCM.fit_joint_amplitudes!(residual, owners, peaks, fit, total, n, cache)
+        @test cache[1].compact && cache[2].compact
+        @test HGCM.joint_pair_allowed(cache[1], cache[2]) == (gap >= 11)
+        @test old === new
+        @test isequal(peaks, reference)
+        @test isequal(residual, expected)
+    end
+end
+
+@testset "Joint amplitude masks and compact column boundaries" begin
+    profile = zeros(11, 11)
+    profile[2:10, 2:10] .= [exp(-(x^2+2y^2)/8) for x in -4:4, y in -4:4]
+    fit = FlashFit(profile; min_amplitude=5, joint_solver=:optimized)
+    a, b = HGCM.FittedFlash(37, 37, 7.5), HGCM.FittedFlash(93, 37, 9.0)
+    # The first box starts at x=5. The mask at x=3 is in the padding.
+    # Move the second mask across the vector/scalar boundary of box b.
+    for lane in (1, 8, 9, 10)
+        residual = [sin(x+y) + x/5 for x in 1:32, y in 1:18]
+        residual[3, 9] = residual[18+lane, 9] = NaN
+        total, n = HGCM.joint_residual_stats(residual)
+        wa = HGCM.joint_window(residual, fit, a, n, 1)
+        wb = HGCM.joint_window(residual, fit, b, n, 2)
+        @test !wa.masked && wb.masked && HGCM.joint_pair_allowed(wa, wb)
+        products = HGCM.joint_products(residual, fit, wa, wb)
+        for (peak, w, p) in zip((a, b), (wa, wb), products)
+            expected = HGCM.joint_score(residual, fit, peak.qx, peak.qy, total, n, peak.amplitude)
+            @test HGCM.cached_joint_score(residual, fit, w, total, n, peak.amplitude) === expected
+            @test HGCM.joint_amplitude(p, w.sumk, w.norm2, total, n, peak.amplitude) === expected
+            full, compact = copy(residual), copy(residual)
+            HGCM.update_residual!(full, fit, peak, -1)
+            HGCM.update_joint_residual!(compact, fit, w, peak.amplitude)
+            @test isequal(full, compact)
+        end
+    end
+
+    # Adding one zero-weight pixel must still change the visibility decision.
+    for visible in (84, 85)
+        residual = fill(NaN, 18, 18)
+        residual[5:13, 5:13] .= profile[2:10, 2:10]
+        border_count = visible - 9*9
+        residual[3, 3:(2+border_count)] .= 0.0
+        total, n = HGCM.joint_residual_stats(residual)
+        w = HGCM.joint_window(residual, fit, a, n, 1)
+        @test n == visible
+        @test (w.norm2 > 0) == (visible == 85)
+        @test HGCM.cached_joint_score(residual, fit, w, total, n, a.amplitude) ===
+              HGCM.joint_score(residual, fit, a.qx, a.qy, total, n, a.amplitude)
+    end
+end
+
+@testset "Joint position batches preserve all eight scalar scores" begin
+    profile = zeros(11, 11)
+    profile[2:10, 2:10] .= [exp(-(x^2+2y^2+x*y)/9) for x in -4:4, y in -4:4]
+    fit = FlashFit(profile; min_amplitude=5, joint_solver=:optimized)
+    baseline = FlashFit(profile; min_amplitude=5)
+    @test all(p -> length(p.weights) == 169, baseline.trial_plans)
+    @test all(p -> length(p.weights) == 169+121, fit.trial_plans)
+    @test isempty(FlashFit(profile; min_amplitude=5, subpixels=3, joint_solver=:optimized).trial_plans)
+    for (a, b) in zip(baseline.trial_plans, fit.trial_plans)
+        @test a.weights == b.weights[1:169]
+    end
+    profile[1, 6] = 1e-30
+    tail = FlashFit(profile; min_amplitude=5, joint_solver=:optimized)
+    @test all(p -> length(p.weights) == 169, tail.trial_plans)
+
+    for missing in (0, 7, 84)
+        residual = [sin(x-y) + x/3 + 80exp(-((x-8)^2+(y-8)^2)/6) for x in 1:15, y in 1:15]
+        # Put all the missing pixels inside the central 13 × 13 window.
+        window = view(residual, 2:14, 2:14)
+        window[1:missing] .= NaN
+        total, n = HGCM.joint_residual_stats(residual)
+        for qx in 30:33, qy in 30:33, step in (2, 1)
+            peak = HGCM.FittedFlash(qx, qy, 0.0)
+            @test HGCM.joint_trial_region(residual, fit, peak) == (true, missing == 0)
+            products, sums, squares = HGCM.joint_trial_sums(residual, fit, qx, qy, step)
+            for (lane, (x, y)) in enumerate(HGCM.trial_positions(qx, qy, step))
+                s = sums[lane].value
+                norm2 = squares[lane].value - s*s/n
+                score = HGCM.joint_amplitude(products[lane].value, s, norm2, total, n, 0.0)
+                @test score === HGCM.joint_score(residual, fit, x, y, total, n)
+            end
+        end
+    end
+
+    # Compare complete searches with a forbidden move, a close neighbor,
+    # a cropped halo and masks on either side of the visibility threshold.
+    for x in (7, 8), missing in (0, 84, 85)
+        residual = [8 + 90exp(-((i-x-1)^2+(j-9)^2)/7) for i in 1:21, j in 1:17]
+        window = view(residual, x-6:x+6, 2:14)
+        window[1:missing] .= NaN
+        members = trues(size(residual))
+        members[x+1, 9] = false
+        peaks = [HGCM.FittedFlash(4x+1, 33, 10.0), HGCM.FittedFlash(4x+8, 32, 5.0)]
+        owners = zeros(Int, size(residual))
+        owners[x, 8], owners[x+2, 8] = 1, 2
+        @test first(HGCM.joint_trial_region(residual, fit, peaks[1])) == (x == 8 && missing <= 84)
+        total, n = HGCM.joint_residual_stats(residual)
+        function refine(cache)
+            r, o, p = copy(residual), copy(owners), copy(peaks)
+            result = HGCM.refine_joint_positions!(r, o, p, members, fit, total, n, cache)
+            return result, r, o, p
+        end
+        @test isequal(refine(HGCM.JointWindow[]), refine(nothing))
+    end
+end
+
+@testset "Compact split scores retain the full patch background" begin
+    profile = zeros(11, 11)
+    profile[2:10, 2:10] .= [exp(-(x^2+y^2)/(2*1.3^2)) for x in -4:4, y in -4:4]
+    for grid in (1, 3, 4)
+        fit = FlashFit(profile; min_amplitude=5, subpixels=grid, joint_solver=:optimized)
+        @test fit.compact_joint
+        for (x, y) in ((13, 14), (1, 2), (24, 26)), masked in (false, true)
+            residual = [8 + i/7 + sin(i+j) + 85exp(-((i-x)^2+(j-y)^2)/3) +
+                        65exp(-((i-x-2)^2+(j-y)^2)/4) for i in 1:25, j in 1:26]
+            masked && (residual[x, y] = NaN)
+            point = (grid*x, grid*y)
+            patch = HGCM.split_patch(residual, fit, point)
+            for dx in 0:grid-1, dy in 0:grid-1
+                p = (point[1]+dx, point[2]-dy)
+                @test HGCM.compact_split_score(patch, fit, p) === HGCM.split_score(patch, fit, p)
+                # Opposite phases, partial overlap and disjoint supports.
+                for offset in (1, 2, 11)
+                    q = (point[1]+offset*grid-dx, point[2]+dy)
+                    @test HGCM.compact_split_score(patch, fit, p, q) ===
+                          HGCM.split_score(patch, fit, p, q)
+                end
+            end
+        end
+    end
+
+    # A fixed pair on a clean patch exercises both the separation check
+    # during refinement and the common one-versus-two acceptance test.
+    image = fill(60.0, 35, 32)
+    image[11:21, 10:20] .+= 145 .* profile
+    image[13:23, 10:20] .+= 90 .* profile
+    function detect(solver, cutoff)
+        fit = FlashFit(profile; min_amplitude=46, joint_solver=solver, split_min_rms_gain=cutoff)
+        settings = Settings(; threshold=15, min_area=2, overlap_area=9,
+                            overlap_method=:joint_profile, flash_fit=fit)
+        return centroid!(Detection[], Workspace(), image, settings; background=60)
+    end
+    for (cutoff, expected) in ((1.0, 2), (100.0, 1))
+        hits = detect(:reference, cutoff)
+        @test length(hits) == expected
+        @test isequal(detect(:optimized, cutoff), hits)
+    end
 end
 
 @testset "Adaptive flash-profile fitting" begin
@@ -347,6 +654,20 @@ end
     @test_throws ArgumentError Settings(threshold=NaN, overlap_area=20)
 end
 
+@testset "Stock UInt16 seeds use the same strict cut as the floating scan" begin
+    image = UInt16[0 0 3 0 65535; 1 0 5 0 65534; 2 0 6 0 0]
+    settings = Settings(threshold=1, min_area=1, overlap_area=length(image)+1)
+    ws = Workspace(labeling=:stock)
+    for cut in (-1e20, -0.25, 0.0, 0.5, prevfloat(5.0), 5.0, nextfloat(5.0),
+                65534.75, 65535.0, 65536.0, 1e20)
+        background = cut - settings.threshold
+        expected = centroid!(Detection[], ws, Float64.(image), settings; background)
+        actual = centroid!(Detection[], ws, image, settings; background)
+        @test isequal(actual, expected)
+        @test sum(h -> h.area, actual; init=0) == count(>(cut), image)
+    end
+end
+
 @testset "Strip seams join components before area filtering" begin
     image = fill(UInt16(100), 10, 6)
     image[9, :] .= 115
@@ -525,6 +846,17 @@ end
         foreach_detection_parallel!(emitters, parallel, frame, settings; background=dark)
         @test vcat(outputs...) == expected
         @test count(!isempty, outputs) > 1
+        @test all(w -> w.joint_windows === nothing, parallel.workers)
+        if method === :joint_profile
+            optimized = Settings(threshold=12, min_area=2, overlap_area=8, overlap_method=method,
+                flash_fit=FlashFit(profile; min_amplitude=28, joint_solver=:optimized))
+            foreach(empty!, outputs)
+            foreach_detection_parallel!(emitters, parallel, frame, optimized; background=dark)
+            @test isequal(vcat(outputs...), expected)
+            buffers = [w.joint_windows for w in parallel.workers if w.joint_windows !== nothing]
+            @test length(buffers) >= 2
+            @test allunique(objectid.(buffers))
+        end
     end
     @test frame == original && dark == offsets
 

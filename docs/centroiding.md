@@ -174,6 +174,21 @@ hidden second flash.
 | `:joint_profile` | `Inf` | Seed from the full gradient scan and fit the candidates on the same pixels with a shared background. |
 | `:joint_profile` | Finite, such as `4.0` | Fit from gradient seeds, test for hidden pairs, then refit the group amplitudes if a split is accepted. |
 
+For `:joint_profile`, the default solver is `:reference`. To reuse template
+statistics during repeated amplitude sweeps, select `:optimized` in `FlashFit`.
+This example leaves the pair test off.
+
+```julia
+flash_fit = FlashFit(profile; min_amplitude=60.0, min_separation=2.0,
+                     joint_solver=:optimized)
+settings = Settings(; threshold=28, min_area=2, overlap_area=40,
+                     overlap_method=:joint_profile, flash_fit)
+```
+
+The solver setting has no effect on `:profile`. The optimized solver is
+most useful for crowded groups that need many sweeps. See
+[how the cache works](joint-flash-profile-fitting.md#reuse-template-statistics).
+
 The following example adds the pair test to the default residual-peak fitter.
 
 ```julia

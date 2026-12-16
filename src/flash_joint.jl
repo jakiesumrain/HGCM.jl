@@ -31,6 +31,10 @@ function joint_score(residual, fit, qx, qy, total, n, current=0.0)
     if visible < max(3, cld(length(cols)*length(rows), 2)) || norm2 <= eps(Float64)
         return 0.0, 0.0, sumk
     end
+    return joint_amplitude(product, sumk, norm2, total, n, current)
+end
+
+@inline function joint_amplitude(product, sumk, norm2, total, n, current)
     # Adding the current flash back increases the centered dot product by
     # current*norm2. This lets amplitude sweeps update the residual only once.
     a = max(0.0, current + (product - sumk*total/n)/norm2)
@@ -67,7 +71,7 @@ function seed_joint_flashes!(owners, peaks, members, fit, scratch,
     return nothing
 end
 
-function fit_joint_amplitudes!(residual, owners, peaks, fit, total, n)
+function fit_joint_amplitudes!(residual, owners, peaks, fit, total, n, cache::Nothing)
     isempty(peaks) && return total
     # Coordinate descent for nonnegative least squares on one fixed set of
     # pixels. Revisit neighbors because their templates can share pixels.
@@ -91,21 +95,50 @@ function fit_joint_amplitudes!(residual, owners, peaks, fit, total, n)
     return total
 end
 
-function refine_joint_positions!(residual, owners, peaks, members, fit, total, n)
+function refine_joint_positions!(residual, owners, peaks, members, fit, total, n, cache)
     changed = false
+    aligned = cache !== nothing && fit.compact_joint && grid_size(fit) == 4
     for (i, peak) in enumerate(peaks)
         qx, qy = peak.qx, peak.qy
-        a, gain, sumk = joint_score(residual, fit, qx, qy, total, n, peak.amplitude)
+        if !aligned
+            batch = false
+            clean = cache !== nothing && clean_joint_trials(residual, fit, peak)
+        else
+            batch, clean = joint_trial_region(residual, fit, peak)
+        end
+        a, gain, sumk = score_joint_trial(clean, residual, fit, qx, qy, total, n, peak.amplitude)
         update_residual!(residual, fit, peak, 1)
         total += peak.amplitude*sumk
         owners[anchor(qx, fit), anchor(qy, fit)] = 0
         step = max(1, grid_size(fit)÷2)
         while step > 0
-            for (x, y) in trial_positions(qx, qy, step)
-                joint_center_allowed(owners, members, peaks, fit, x, y) || continue
-                trial_a, trial_gain, trial_sum = joint_score(residual, fit, x, y, total, n)
-                if trial_gain > gain
+            positions = trial_positions(qx, qy, step)
+            if batch
+                # Score all eight positions against the same residual, then
+                # apply the original eligibility checks and tie order.
+                products, sums, squares = joint_trial_sums(residual, fit, qx, qy, step)
+                for lane in eachindex(positions)
+                    trial_sum = sums[lane].value
+                    norm2 = squares[lane].value - trial_sum*trial_sum/n
+                    norm2 > eps(Float64) || continue
+                    trial_a, trial_gain, _ = joint_amplitude(products[lane].value, trial_sum,
+                                                             norm2, total, n, 0.0)
+                    trial_gain > gain || continue
+                    x, y = positions[lane]
+                    joint_center_allowed(owners, members, peaks, fit, x, y) || continue
                     qx, qy, a, gain, sumk = x, y, trial_a, trial_gain, trial_sum
+                end
+            else
+                for (x, y) in positions
+                    if clean
+                        members[anchor(x, fit), anchor(y, fit)] || continue
+                    else
+                        joint_center_allowed(owners, members, peaks, fit, x, y) || continue
+                    end
+                    trial_a, trial_gain, trial_sum = score_joint_trial(clean, residual, fit, x, y, total, n)
+                    if trial_gain > gain && (!clean || is_separated(owners, peaks, fit, x, y))
+                        qx, qy, a, gain, sumk = x, y, trial_a, trial_gain, trial_sum
+                    end
                 end
             end
             step ÷= 2
@@ -119,7 +152,7 @@ function refine_joint_positions!(residual, owners, peaks, members, fit, total, n
     return total, changed
 end
 
-function prune_joint_flashes!(residual, owners, peaks, fit, total, n)
+function prune_joint_flashes!(residual, owners, peaks, fit, total, n, cache)
     while true
         pruned = false
         for (i, peak) in enumerate(peaks)
@@ -142,12 +175,12 @@ function prune_joint_flashes!(residual, owners, peaks, fit, total, n)
             pruned = true
         end
         pruned || return nothing
-        total = fit_joint_amplitudes!(residual, owners, peaks, fit, total, n)
+        total = fit_joint_amplitudes!(residual, owners, peaks, fit, total, n, cache)
     end
 end
 
 function fit_gradient_flashes!(residual, owners, peaks, members, fit, scratch,
-                              queue, points, origin, gradient_seeds, clipped)
+                              queue, points, origin, gradient_seeds, clipped, cache)
     seed_joint_flashes!(owners, peaks, members, fit, scratch,
                        queue, points, origin, gradient_seeds, clipped)
     isempty(peaks) && return nothing
@@ -157,12 +190,12 @@ function fit_gradient_flashes!(residual, owners, peaks, members, fit, scratch,
         empty!(peaks)
         return nothing
     end
-    total = fit_joint_amplitudes!(residual, owners, peaks, fit, total, n)
+    total = fit_joint_amplitudes!(residual, owners, peaks, fit, total, n, cache)
     for _ in 1:fit.passes
-        total, changed = refine_joint_positions!(residual, owners, peaks, members, fit, total, n)
-        total = fit_joint_amplitudes!(residual, owners, peaks, fit, total, n)
+        total, changed = refine_joint_positions!(residual, owners, peaks, members, fit, total, n, cache)
+        total = fit_joint_amplitudes!(residual, owners, peaks, fit, total, n, cache)
         changed || break
     end
-    prune_joint_flashes!(residual, owners, peaks, fit, total, n)
+    prune_joint_flashes!(residual, owners, peaks, fit, total, n, cache)
     return nothing
 end

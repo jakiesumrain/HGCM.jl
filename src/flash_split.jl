@@ -43,6 +43,10 @@ function split_score(patch, fit, p1, p2=p1; second_fit=fit, amplitude_floor=0.0)
         v2 += v*v
         cross += u*v
     end
+    return solve_split(patch, pair, s1, d1, v1, s2, d2, v2, cross, amplitude_floor)
+end
+
+@inline function solve_split(patch, pair, s1, d1, v1, s2, d2, v2, cross, amplitude_floor)
     n = patch.n
     a = v1 - s1*s1/n
     if !pair
@@ -69,9 +73,71 @@ function split_score(patch, fit, p1, p2=p1; second_fit=fit, amplitude_floor=0.0)
     return a1 > 0 && a2 > 0 && isfinite(gain) ? (a1, a2, gain) : (0.0, 0.0, 0.0)
 end
 
+# A split compares two templates on one fixed patch. Each template's
+# moments need only its own support. Their cross term needs the intersection.
+@inline function split_support(patch, fit, point)
+    px, py = phase(point[1], fit), phase(point[2], fit)
+    k = fit.kernels[px, py]
+    _, left, top = split_kernel(patch, fit, point)
+    x, y = joint_start(px, grid_size(fit)), joint_start(py, grid_size(fit))
+    return (; k, left, top, x, y)
+end
+
+@inline function split_moments(patch, s, clean)
+    pixels = patch.pixels
+    kernel = s.k.pixels
+    x0, y0 = s.left+s.x, s.top+s.y
+    x1, y1 = x0+JOINT_SUPPORT-1, y0+JOINT_SUPPORT-1
+    if clean && 1 <= x0 && x1 <= size(pixels, 1) && 1 <= y0 && y1 <= size(pixels, 2)
+        product = compact_product(pixels, kernel, s.left, s.top, s.x, s.y, false)
+        total, squares = s.k.prefix[end]
+        return total, product, squares
+    end
+    total = product = squares = 0.0
+    @inbounds for y in max(1, y0):min(size(pixels, 2), y1),
+                  x in max(1, x0):min(size(pixels, 1), x1)
+        z = pixels[x, y]
+        isfinite(z) || continue
+        v = kernel[x-s.left, y-s.top]
+        total += v
+        product += v*z
+        squares += v*v
+    end
+    return total, product, squares
+end
+
+@inline function split_cross(patch, a, b, clean)
+    ax, ay = a.left+a.x, a.top+a.y
+    bx, by = b.left+b.x, b.top+b.y
+    xhi = min(size(patch.pixels, 1), min(ax, bx)+JOINT_SUPPORT-1)
+    yhi = min(size(patch.pixels, 2), min(ay, by)+JOINT_SUPPORT-1)
+    cross = 0.0
+    @inbounds for y in max(1, ay, by):yhi, x in max(1, ax, bx):xhi
+        clean || isfinite(patch.pixels[x, y]) || continue
+        cross += a.k.pixels[x-a.left, y-a.top]*b.k.pixels[x-b.left, y-b.top]
+    end
+    return cross
+end
+
+function compact_split_score(patch, fit, p1, p2=p1)
+    fit.compact_joint || return split_score(patch, fit, p1, p2)
+    # The background and acceptance threshold still use every visible
+    # pixel in the original patch, including the zero-weight border.
+    clean = patch.n == length(patch.pixels)
+    a = split_support(patch, fit, p1)
+    s1, d1, v1 = split_moments(patch, a, clean)
+    if p1 == p2
+        return solve_split(patch, false, s1, d1, v1, 0.0, 0.0, 0.0, 0.0, 0.0)
+    end
+    b = split_support(patch, fit, p2)
+    s2, d2, v2 = split_moments(patch, b, clean)
+    cross = split_cross(patch, a, b, clean)
+    return solve_split(patch, true, s1, d1, v1, s2, d2, v2, cross, 0.0)
+end
+
 @inline split_distance2(p, q) = (p[1]-q[1])^2 + (p[2]-q[2])^2
 
-function try_flash_split(residual, owners, peaks, members, fit, peak)
+function try_flash_split(residual, owners, peaks, members, fit, peak, score=split_score)
     n = grid_size(fit)
     p = (peak.qx, peak.qy)
     patch = split_patch(residual, fit, p)
@@ -79,7 +145,7 @@ function try_flash_split(residual, owners, peaks, members, fit, peak)
     needed = patch.n * fit.split_min_rms_gain^2
     # Even a perfect pair cannot improve on a single this well fit by this much.
     single = p
-    _, _, single_gain = split_score(patch, fit, single)
+    _, _, single_gain = score(patch, fit, single)
     patch.variance - single_gain >= needed || return nothing
 
     separation2 = (n * fit.min_separation)^2
@@ -103,7 +169,7 @@ function try_flash_split(residual, owners, peaks, members, fit, peak)
     while step > 0
         for q in trial_positions(single..., step)
             eligible(q) || continue
-            _, _, gain = split_score(patch, fit, q)
+            _, _, gain = score(patch, fit, q)
             if gain > single_gain
                 single, single_gain = q, gain
             end
@@ -124,7 +190,7 @@ function try_flash_split(residual, owners, peaks, members, fit, peak)
         q1 = (single[1]+round(Int, u*dx), single[2]+round(Int, u*dy))
         q2 = (single[1]+round(Int, v*dx), single[2]+round(Int, v*dy))
         in_component(q1) && in_component(q2) && separated(q1, q2) || continue
-        b1, b2, gain = split_score(patch, fit, q1, q2)
+        b1, b2, gain = score(patch, fit, q1, q2)
         if gain > best_gain
             best, a1, a2, best_gain = (q1, q2), b1, b2, gain
         end
@@ -139,7 +205,7 @@ function try_flash_split(residual, owners, peaks, members, fit, peak)
             for q in trial_positions(best[i]..., step)
                 in_component(q) && separated(q, best[3-i]) || continue
                 pair = i == 1 ? (q, best[2]) : (best[1], q)
-                b1, b2, gain = split_score(patch, fit, pair...)
+                b1, b2, gain = score(patch, fit, pair...)
                 if gain > best_gain
                     best, a1, a2, best_gain = pair, b1, b2, gain
                 end
@@ -154,7 +220,7 @@ function try_flash_split(residual, owners, peaks, members, fit, peak)
            (first, second) : (second, first)
 end
 
-function split_flashes!(residual, owners, peaks, members, fit)
+function split_flashes!(residual, owners, peaks, members, fit, score::F=split_score) where {F}
     # Make one proposal per original detection. Newly added flashes are
     # neighbors for subsequent proposals but are not recursively split.
     for i in eachindex(peaks)
@@ -162,7 +228,7 @@ function split_flashes!(residual, owners, peaks, members, fit)
         peak.amplitude > 0 || continue
         owners[anchor(peak.qx, fit), anchor(peak.qy, fit)] = 0
         update_residual!(residual, fit, peak, 1)
-        pair = try_flash_split(residual, owners, peaks, members, fit, peak)
+        pair = try_flash_split(residual, owners, peaks, members, fit, peak, score)
         if pair !== nothing
             peak, added = pair
             peaks[i] = peak

@@ -415,6 +415,139 @@ This helps reject gradient peaks on broad pedestals.
 The `early_seed_cutoff` and `gradient_warm_start` options apply to the default residual-peak search.
 [Gradient-seeded profile fitting code](../src/flash_joint.jl)
 
+### Reuse template statistics
+
+The default `joint_solver=:reference` scans each template again on every
+amplitude sweep. Set `joint_solver=:optimized` in `FlashFit` to reuse the
+parts that stay constant while positions are fixed.
+
+Let $n$ be the number of visible pixels in the group fit, $R$ the current
+residual before background subtraction, and $K_i$ the shifted template for
+flash $i$. Treat the template as zero outside its window. All sums below
+exclude masked pixels. For each flash, the solver stores the window bounds,
+the subpixel phase and two numbers
+
+$$
+S_i = \sum K_i, \qquad D_i = \sum K_i^2 - S_i^2/n.
+$$
+
+Each sweep still reads the latest residual. For a valid window the solver
+updates the amplitude in the original candidate order using
+
+$$
+a_i' = \max\left(0, a_i + \frac{\sum K_i R - S_i (\sum R)/n}{D_i}\right).
+$$
+
+It immediately subtracts $(a_i'-a_i)K_i$ from the residual. The next
+candidate sees this change even when the two templates overlap.
+Both solvers use the same visibility checks, stopping tolerance and limit
+of 32 sweeps per solve.
+
+The optimized solver can read two consecutive templates together if
+neither update can change a pixel used by the other dot product.
+For matching windows with 13 columns inside the image, HGCM first
+needs to know which pixels can have nonzero weights. It uses the full
+window unless it has verified a smaller box as described below.
+Each dot product uses the original pixel order and its own mask.
+HGCM reads the templates one at a time when it cannot prove independence.
+
+Even two distant flashes share the same background. Suppose the first
+amplitude changes by $\Delta a_i$. The second dot product is still valid,
+but the residual sum changes by $-\Delta a_i S_i$. HGCM updates that sum
+before it calculates the second amplitude. This keeps the same sequence
+of decisions as the reference solver. Reading windows together does
+not enable the one-versus-two flash test.
+
+### Skip multiplications by zero
+
+An 11 × 11 measured profile can have a ring of zeros around its edge.
+That leaves nine samples along each axis. Interpolation can spread
+those samples over ten pixels when HGCM shifts the profile. The fit
+still uses a padded 13 × 13 window.
+
+When you build an optimized `FlashFit`, HGCM checks every shifted
+template. If each one is exactly zero outside its proposed 10 × 10
+box, the solver can use 100 terms instead of 169 for the dot product
+on a complete window. The box moves with the subpixel shift. Even one
+nonzero coefficient outside a box disables this shortcut. Other template
+sizes and windows cut by the image edge keep their full available extent.
+
+When the amplitude changes by $\Delta a_i$, each residual pixel changes
+by $-\Delta a_i K_i$. Outside the verified box, $K_i$ is zero. HGCM
+therefore updates only the same 100 pixels during amplitude sweeps.
+HGCM still counts visible pixels across all 169 pixels. At least 85
+must be visible. If a missing pixel lies outside the box, it affects
+this count but cannot change the dot product. HGCM checks for missing
+pixels on each sweep only if the box itself contains a missing pixel.
+
+Within each column of ten pixels, HGCM updates the first eight residuals
+together and the last two individually. When reading two independent
+boxes, it also multiplies eight pixel values by their template weights
+together. It adds the products one at a time in the original order.
+This preserves the rounding of the reference calculation. HGCM still
+updates the shared background after each flash.
+
+The box can start at column 2 or 3 of the padded template. Suppose the
+anchor pixels of two flashes are 11 columns apart. Even if the first
+box shifts toward the second, their starting columns are at least 10
+columns apart. The two 10-column boxes cannot share a pixel.
+
+| Anchor separation along one axis | Closest possible starts | Can HGCM read the boxes together? |
+|---|---|---|
+| 10 pixels | 9 pixels apart | Only if the other axis separates them |
+| 11 pixels | 10 pixels apart | Yes |
+| 12 pixels | 11 pixels apart | Yes |
+
+This check applies only to two usable, complete windows with verified
+boxes. It controls the order of reads. It does not change the minimum
+separation for accepting two flashes.
+
+HGCM rebuilds the cache for each new amplitude solve, including after
+position changes, pruning or accepted pair splits. Each workspace allocates
+its own buffer on first use and reuses the storage. Small groups that
+converge quickly can gain little from the extra preparation.
+[Window and residual code](../src/joint_cache.jl)
+
+### Score eight trial positions together
+
+For each flash, HGCM tests eight moves around its current position.
+With `subpixels=4`, it first tries half-pixel steps. It then tries
+quarter-pixel steps around the winner. All eight moves **within one
+step** see the same residual image and shared background.
+
+When `joint_solver=:optimized` and the template passes the zero-weight
+check, HGCM can score those eight moves together on this grid. It aligns
+the eight shifted templates with the detector pixels. Their 10 × 10 boxes
+fit inside one 11 × 11 square. HGCM reads each visible pixel in that
+square once and uses its value in eight separate sums. It skips masked
+pixels in all eight sums. Each trial keeps the original pixel order.
+
+Three different regions matter here.
+
+| Region | Purpose |
+|---|---|
+| 11 × 11 | Contains all potentially nonzero weights for one step |
+| 13 × 13 | Determines whether an individual trial has enough visible pixels |
+| 15 × 15 | Covers every trial window over both steps for this flash |
+
+Each trial needs at least 85 visible pixels out of 169. If the 15 × 15
+region has at most 84 missing pixels, even the worst case leaves
+$169-84=85$ visible pixels. With more missing pixels or a cropped region,
+HGCM checks each window separately. A trial can still pass this check.
+
+HGCM considers the scores in the original order. A move must improve the
+score, stay in the connected group and satisfy the minimum separation.
+An equal score keeps the earlier position. HGCM finishes one flash and
+updates the residual before moving to the next flash.
+
+The aligned weights contain 242 KiB of data per eligible calibration.
+Julia can reserve extra capacity when it grows the weight vectors. In
+the Julia 1.12.4 benchmark the calibration retained 810 KiB more in
+total. Workers share this storage. Reuse the `FlashFit` object across
+frames to pay this cost once. Other subpixel grids and templates keep
+the individual scoring path. The reference solver and the default
+profile fitter do not need these weights.
+
 ## Test one flash versus two
 
 Set `split_min_rms_gain` to a finite positive value to run the pair test after either initial fit.
@@ -436,6 +569,31 @@ respect the separation from other fitted centers. HGCM reports an accepted pair 
 In `:joint_profile` mode, it solves the group's amplitudes again after accepting any splits.
 [Pair fitting code](../src/flash_split.jl)
 
+### How the optimized pair test uses the template boxes
+
+With `joint_solver=:optimized` and a calibration that passes the
+[zero-weight check](#skip-multiplications-by-zero), HGCM uses the same
+10 × 10 boxes for the pair test. For each proposed center it sums the
+template weights, their squares and their products with the measured
+signal inside that template's box. It skips masked pixels and clips
+each box to the comparison patch.
+
+Only the part where both boxes overlap can contribute to the product
+of the two templates. For example, if the boxes are three pixels apart
+along one axis and aligned along the other, at most 7 × 10 pixels
+contribute. The shared background still couples the two amplitudes.
+For templates $K_1$ and $K_2$ with visible sums $S_1$ and $S_2$, the
+cross term after background subtraction is
+
+$$
+\sum_{p\,\text{in both boxes and visible}} K_1(p)K_2(p)
+- \frac{S_1 S_2}{M}.
+$$
+
+Here $M$ still counts **all visible pixels in the original patch**.
+The background estimate and the split cutoff use that same count,
+even if the two boxes have no pixels in common.
+
 ## Calibrate and validate the fit
 
 Use known overlaps to select `min_amplitude` and `min_separation`.
@@ -453,6 +611,7 @@ Measure recall, false detections, count bias, and position error by separation a
 | `saturation` | Masks pixels at or above the supplied value during profile fitting. Default is `Inf`. Group labeling still uses the supplied image. |
 | `overlap_area` | Selects which groups enter overlap handling. |
 | `overlap_method` | Chooses the initial fit. Default is `:profile`. |
+| `joint_solver` | Selects the amplitude solver for `:joint_profile` only. Default is `:reference`. Use `:optimized` to reuse template statistics. |
 | `merge_radius` | Merges gradient candidates in `:gradient` and `:joint_profile`. Default is 1.5 pixels. |
 | `split_min_rms_gain` | Sets the minimum score for the optional pair test after either profile fit. Default is `Inf`, which skips the test. |
 
